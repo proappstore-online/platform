@@ -27,7 +27,7 @@ SOFTWARE.
 import { INITIAL_LOAD_MAX_GZIP_BYTES, LAZY_ASSET_MAX_BYTES } from '../lib/bundle-limits.js';
 import type { FileSource } from '../lib/file-source.js';
 import { gzipByteLength } from '../lib/gzip.js';
-import { collectInitialJsRefs, jsAssetFileName, safePath } from '../lib/html-initial-js.js';
+import { collectInitialJsRefs, isPlatformInjectedScript, jsAssetFileName, safePath } from '../lib/html-initial-js.js';
 // Pure JavaScript lexer: synchronous, no WASM initialization or runtime fetch (#532).
 import { parse } from 'es-module-lexer/js';
 import type { CheckResult } from '../types.js';
@@ -317,6 +317,7 @@ async function initialJsFromHtml(source: FileSource): Promise<Set<string> | null
   if (!html) return null;
   const names = new Set<string>();
   for (const ref of collectInitialJsRefs(html)) {
+    if (isPlatformInjectedScript(ref)) continue;
     const name = jsAssetFileName(ref);
     if (name) names.add(name);
     else throw new Error('Cannot measure initial JavaScript outside local assets/: bundle remote or unsupported script paths locally');

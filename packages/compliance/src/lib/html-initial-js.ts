@@ -68,6 +68,18 @@ export function jsAssetFileName(ref: string): string | null {
   return m[1]!;
 }
 
+/**
+ * Scripts every PAS app's HTML carries that are not part of the app's own JS
+ * bundle, so the bundle budget neither measures nor refuses them (#704): the
+ * platform analytics loader the host requires on every app, and the tiny
+ * `vite-plugin-pwa` service-worker registration file. Anything else outside
+ * `assets/` still fails measurement (#532).
+ */
+export function isPlatformInjectedScript(ref: string): boolean {
+  const path = ref.split(/[?#]/, 1)[0]!;
+  return path === 'https://api.proappstore.online/v1/analytics.js' || /^\/?registerSW\.js$/.test(path);
+}
+
 /** Asset names are relative POSIX paths. Reject encoded separators/traversal as well. */
 export function safePath(path: string): boolean {
   if (!path || /[\\\x00-\x1f:%?#]/.test(path) || path.startsWith('/')) return false;

@@ -375,6 +375,18 @@ describe('unmeasurable initial dependencies (#532)', () => {
     await writeFile(join(dir, 'web/dist/index.html'), `<script src="/assets/main.js"></script><script src="${ref}"></script>`);
     expect((await checkBundleSize(fsFileSource(dir))).status).toBe('fail');
   });
+  it('measures past the platform analytics loader and the PWA register script (#704)', async () => {
+    await writeAsset('main.js', 'export default 1;');
+    await writeFile(join(dir, 'web/dist/index.html'), '<script src="https://api.proappstore.online/v1/analytics.js?app=demo" defer></script><script type="module" src="/assets/main.js"></script><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>');
+    const result = await checkBundleSize(fsFileSource(dir));
+    expect(result.status).toBe('pass');
+    expect(result.detail).toContain('1 files:');
+  });
+  it.each(['https://api.proappstore.online/v1/other.js', 'https://evil.test/v1/analytics.js', '/assets/../registerSW.js', '/sub/registerSW.js'])('still refuses a look-alike %s (#704)', async (ref) => {
+    await writeAsset('main.js', 'export default 1;');
+    await writeFile(join(dir, 'web/dist/index.html'), `<script type="module" src="/assets/main.js"></script><script src="${ref}"></script>`);
+    expect((await checkBundleSize(fsFileSource(dir))).status).toBe('fail');
+  });
   it('does not confuse regular expressions, templates, dynamic imports, or worker URLs with static imports', async () => {
     await writeAsset('main.js', `const pattern=/import["']missing.js/;const text=\`import "./missing.js";\`;import.meta.url;import("./dynamic.js");new Worker(new URL("./worker.js",import.meta.url));`);
     await writeIndex('main.js');
