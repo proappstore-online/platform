@@ -101,6 +101,13 @@ jobs:
                   HAS_CHANGES=false
                 fi
               fi
+              # A workspace dependency published earlier in this run is a change too (#708):
+              # pnpm pins it exactly, so without a republish the new release never reaches users.
+              if [ "$HAS_CHANGES" = "false" ]; then
+                for DEP in $(node -p "Object.entries(require('./packages/$PKG/package.json').dependencies ?? {}).filter(([, v]) => v.startsWith('workspace:')).map(([k]) => k).join(' ')"); do
+                  case " $BUMPED " in *" $DEP@"*) HAS_CHANGES=true ;; esac
+                done
+              fi
 
               if [ "$HAS_CHANGES" = "true" ]; then
                 IFS='.' read -r MAJOR MINOR PATCH <<< "$LOCAL_VER"

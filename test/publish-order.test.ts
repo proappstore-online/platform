@@ -21,4 +21,10 @@ describe('publish.yml order (#437)', () => {
     }
     expect(order).toEqual(['compliance', 'sdk', 'cli']);
   });
+
+  it('republishes a package when a workspace dependency was published in the same run (#708)', () => {
+    const wf = read('.github/workflows/publish.yml');
+    expect(wf).toMatch(/startsWith\('workspace:'\)/);
+    expect(wf).toMatch(/case " \$BUMPED " in \*" \$DEP@"\*\) HAS_CHANGES=true/);
+  });
 });
