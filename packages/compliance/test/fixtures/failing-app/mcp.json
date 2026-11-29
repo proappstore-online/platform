@@ -7,7 +7,7 @@
       "sql": "SELECT id, name, email, phone FROM users WHERE id = :id",
       "params": { "id": { "type": "string" } },
       "requires_auth": true,
-      "auth": { "caller_unscoped": { "reason": "profile page" } }
+      "auth": { "caller_unscoped": { "reason": "legacy" } }
     }
   ],
   "approved_unscoped": [

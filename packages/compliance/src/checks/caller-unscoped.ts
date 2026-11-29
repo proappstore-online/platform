@@ -9,7 +9,9 @@ const NAME = 'Caller-unscoped actions reported';
  * nothing surfaced them up front. `mcp-unscoped` (#426) already gates the subset that
  * is open to every signed-in user and may carry personal data; this check is the
  * plain inventory — every `auth.caller_unscoped` action in `mcp.json`, named with its
- * reason, regardless of role gating, as a warning. It changes no runtime behaviour.
+ * reason, regardless of role gating. It warns only when a reason is empty or generic;
+ * once every reason is specific it passes with the same inventory, so a reviewed
+ * app can clear it (#705). It changes no runtime behaviour.
  */
 const GENERIC_REASONS = new Set(['legacy', 'port', 'ported', 'todo', 'tbd', 'wip', 'temp', 'temporary', 'fixme']);
 
@@ -54,6 +56,7 @@ export async function checkCallerUnscoped(source: FileSource): Promise<CheckResu
     'Each is an explicit exemption from the :__user_id scoping lint — confirm it still needs to be, and that the reason says what the action returns and why no caller can be identified.',
     'Scope it to the caller with :__user_id, or restrict it with auth.app_roles / callers, if it no longer needs the exemption.',
   ];
-  if (vague) suggestions.push(`${vague} reason(s) are empty or generic ("legacy", "port", "todo", ...) and say nothing about why the exemption is safe — replace with a specific reason.`);
+  if (!vague) return { name: NAME, status: 'pass', detail };
+  suggestions.push(`${vague} reason(s) are empty or generic ("legacy", "port", "todo", ...) and say nothing about why the exemption is safe — replace with a specific reason.`);
   return { name: NAME, status: 'warn', detail, suggestions };
 }

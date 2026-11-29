@@ -17,9 +17,9 @@ describe('checkCallerUnscoped (#518)', () => {
     expect((await run({ tools: [tool('list_things')] })).status).toBe('pass');
   });
 
-  it('warns on a caller_unscoped action with a specific reason', async () => {
+  it('passes, still naming it, when a caller_unscoped action has a specific reason (#705)', async () => {
     const result = await run({ tools: [tool('get_platform_config', 'App-wide setting every signed-in user reads; holds no user data.')] });
-    expect(result).toMatchObject({ status: 'warn', detail: expect.stringMatching(/"get_platform_config": "App-wide setting/) });
+    expect(result).toMatchObject({ status: 'pass', detail: expect.stringMatching(/"get_platform_config": "App-wide setting/) });
     expect(result.detail).not.toMatch(/VAGUE REASON/);
   });
 
@@ -33,7 +33,7 @@ describe('checkCallerUnscoped (#518)', () => {
 
   it('is not role-gated: reports a caller_unscoped action even with app_roles', async () => {
     const gated = { ...tool('admin_export', 'operator-only aggregate'), auth: { caller_unscoped: { reason: 'operator-only aggregate' }, app_roles: ['operator'] } };
-    expect((await run({ tools: [gated] })).status).toBe('warn');
+    expect((await run({ tools: [gated] })).detail).toMatch(/"admin_export": "operator-only aggregate"/);
   });
 
   it('lists every caller_unscoped action, named, in one result', async () => {
@@ -42,6 +42,7 @@ describe('checkCallerUnscoped (#518)', () => {
     expect(result.detail).toMatch(/3 caller_unscoped action/);
     expect(result.detail).toMatch(/"a": "reason a"/);
     expect(result.detail).toMatch(/"c" \[VAGUE REASON\]/);
+    expect(result.status).toBe('warn');
   });
 
   it('leaves unparseable JSON to registration', async () => {
