@@ -91,12 +91,20 @@ describe('checkClaudeMdSlim', () => {
     expect(r.detail).toMatch(/Rules/);
   });
 
-  it('warns when over the soft line limit', async () => {
+  it('passes a long file of repo-specific content, noting the length (#706)', async () => {
     const padding = Array.from({ length: 80 }, (_, i) => `Line ${i}`).join('\n');
     await writeFile(join(dir, 'CLAUDE.md'), `${SLIM_CLAUDE_MD}\n${padding}`);
     const r = await checkClaudeMdSlim(fsFileSource(dir));
+    expect(r.status).toBe('pass');
+    expect(r.detail).toMatch(/non-blank lines \(over the 60-line guide/);
+  });
+
+  it('reports the length alongside boilerplate when both apply', async () => {
+    const padding = Array.from({ length: 80 }, (_, i) => `Line ${i}`).join('\n');
+    await writeFile(join(dir, 'CLAUDE.md'), `# myapp\n\n## Tech Stack\n- TypeScript\n\n${SLIM_CLAUDE_MD.split('\n').slice(2).join('\n')}\n${padding}`);
+    const r = await checkClaudeMdSlim(fsFileSource(dir));
     expect(r.status).toBe('warn');
-    expect(r.detail).toMatch(/non-blank lines/);
+    expect(r.detail).toMatch(/Tech Stack.*non-blank lines \(soft limit 60\)/);
   });
 
   it('warns when the SKILLS.md pointer is missing entirely', async () => {

@@ -39,8 +39,8 @@ const BOILERPLATE_HEADERS = [
   'publishing',
 ];
 
-// Anything over this many non-blank lines is suspiciously verbose for a
-// slim per-repo file. Tier-3 cases (legitimate per-repo docs like setup
+// Over this many non-blank lines is noted, and added to the findings when
+// there is boilerplate or no SKILLS.md pointer. Tier-3 cases (legitimate per-repo docs like setup
 // instructions, architecture diagrams) can grow naturally; this is a
 // warning, not a hard cap.
 const SOFT_LINE_LIMIT = 60;
@@ -77,20 +77,23 @@ export async function checkClaudeMdSlim(source: FileSource): Promise<CheckResult
   if (offendingHeaders.length > 0) {
     issues.push(`platform-boilerplate sections: ${offendingHeaders.join(', ')}`);
   }
-  if (nonBlankLines > SOFT_LINE_LIMIT) {
-    issues.push(`${nonBlankLines} non-blank lines (soft limit ${SOFT_LINE_LIMIT})`);
-  }
   if (!hasSkillsUrl) {
     issues.push('missing SKILLS.md pointer');
   }
 
+  // Length alone is not drift (#706): a long file with no platform sections and
+  // a SKILLS.md pointer is repo-specific content, so it passes with the count noted.
+  const overLimit = nonBlankLines > SOFT_LINE_LIMIT;
   if (issues.length === 0) {
     return {
       name: NAME,
       status: 'pass',
-      detail: `${nonBlankLines} non-blank lines, SKILLS.md referenced, no banned sections`,
+      detail: overLimit
+        ? `${nonBlankLines} non-blank lines (over the ${SOFT_LINE_LIMIT}-line guide; repo-specific content only), SKILLS.md referenced, no banned sections`
+        : `${nonBlankLines} non-blank lines, SKILLS.md referenced, no banned sections`,
     };
   }
+  if (overLimit) issues.push(`${nonBlankLines} non-blank lines (soft limit ${SOFT_LINE_LIMIT})`);
 
   return {
     name: NAME,
