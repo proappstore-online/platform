@@ -31,7 +31,8 @@ AUTH_START = "https://api.proappstore.online/v1/auth/github/start"
 # always had its own GitHub OAuth app (#61) — the id is restored in
 # packages/backend/wrangler.toml, so the button works again. See #141.
 AUTH_PROVIDERS = "github,google"
-MCP_ALLOWED_ORIGINS = "https://chatgpt.com,https://chat.openai.com,https://claude.ai,https://claude.com"
+# Browser transport origins (#702). Muse's web client sends agent.meta.ai and muse.ai.
+MCP_ALLOWED_ORIGINS = "https://chatgpt.com,https://chat.openai.com,https://claude.ai,https://claude.com,https://agent.meta.ai,https://muse.ai"
 OAUTH_CIMD_HOSTS = "chatgpt.com,claude.ai"
 
 # Secrets set via `wrangler secret put`:
