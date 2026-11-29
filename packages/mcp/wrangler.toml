@@ -33,7 +33,8 @@ AUTH_START = "https://api.proappstore.online/v1/auth/github/start"
 AUTH_PROVIDERS = "github,google"
 # Browser transport origins (#702). Muse's web client sends agent.meta.ai and muse.ai.
 MCP_ALLOWED_ORIGINS = "https://chatgpt.com,https://chat.openai.com,https://claude.ai,https://claude.com,https://agent.meta.ai,https://muse.ai"
-OAUTH_CIMD_HOSTS = "chatgpt.com,claude.ai"
+# Client-metadata hosts (#703). muse.ai is Muse's client id host. agent.meta.ai only redirects there.
+OAUTH_CIMD_HOSTS = "chatgpt.com,claude.ai,muse.ai"
 
 # Secrets set via `wrangler secret put`:
 #   SESSION_SIGNING_KEY

@@ -440,7 +440,7 @@ function redirectMatches(registered: string, supplied: string): boolean {
 async function clientMetadata(clientId: string, config: OAuthConfig): Promise<string | null> {
   try {
     const url = new URL(clientId);
-    const hosts = config.clientMetadataHosts ?? ["chatgpt.com", "claude.ai"];
+    const hosts = config.clientMetadataHosts ?? ["chatgpt.com", "claude.ai", "muse.ai"];
     if (url.protocol !== "https:" || url.username || url.password || url.hash || url.port || !hosts.includes(url.hostname)) return null;
     // Workers does not implement redirect: "error". Manual mode prevents any
     // follow-up fetch; the non-2xx check below rejects redirected metadata.

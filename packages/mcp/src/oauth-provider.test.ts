@@ -945,6 +945,19 @@ describe('OAuth client interoperability and validation', () => {
     expect(fetch.mock.calls[0]![1]).toMatchObject({ redirect: 'manual', headers: { Accept: 'application/json' } });
   });
 
+  it('accepts Muse client metadata from muse.ai (#703)', async () => {
+    const id = 'https://muse.ai/oauth/client.json';
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ client_id: id, client_name: 'Muse', redirect_uris: ['https://muse.ai/api/hatch/oauth/callback'], token_endpoint_auth_method: 'none' }));
+    try {
+      const query = new URLSearchParams({ client_id: id, response_type: 'code', redirect_uri: 'https://muse.ai/api/hatch/oauth/callback', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' });
+      expect((await handleOAuthRoute(new Request(`https://mcp.proappstore.online/authorize?${query}`), cfg()))?.status).toBe(200);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(String(fetch.mock.calls[0]![0])).toBe(id);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('does not fetch client metadata from an untrusted host', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
     const query = new URLSearchParams({ client_id: 'https://internal.example/client.json', response_type: 'code', redirect_uri: 'https://client.example/cb', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' });
