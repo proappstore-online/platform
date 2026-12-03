@@ -17,6 +17,19 @@ Play reviewers need reusable credentials that work wherever they are, and the co
 otherwise pairs only through Google or GitHub sign-in. Managed test principals have no
 interactive sign-in (`docs/managed-test-principals-mcp.md`).
 
+## Verified deployment: 2026-12-03
+
+Source `4d62c014` is deployed on `proappstore-api` (Deploy Worker run 47104453865, at
+`987fb847`, which contains it; CI and Quality for `4d62c014` passed; all 3,564 backend tests and
+backend type checking passed locally). Both credentials are encrypted in ops and their verifiers
+are on the Worker. A live check completed the real native PKCE flow, explicit device approval
+and a Run browser sign-in for `google-review` against `api.proappstore.online`, found the `user`
+role only and location sharing off by default, rejected a wrong password, a cross-site form post
+and a replayed sign-in, then revoked its verification device (rejected afterwards). The
+`apple-review` login was checked up to the redirect. No location was recorded. Console
+placement is recorded in [ops#70](https://github.com/serge-ivo/ops/issues/70); a saved credential
+and API success are not store review approval.
+
 ## Review instructions
 
 Paste into Play Console App access / App Store Connect review notes, with the username and
