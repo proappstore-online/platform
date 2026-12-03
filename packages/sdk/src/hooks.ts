@@ -3,6 +3,7 @@ import type { ProAppStore } from './index.js';
 import type { Subscription } from './types.js';
 import type { AuthProvider } from './auth.js';
 import { resolveApp } from './provider.js';
+import type { RemoteVideo, VideoJoinOptions } from './video.js';
 
 // Re-export User type for convenience
 export type { User } from './base-types.js';
@@ -285,3 +286,42 @@ export const useProSubscription = useSubscription;
 export const useProGate = useGate;
 /** @deprecated Use `useNotifications` instead. */
 export const useProNotifications = useNotifications;
+
+/**
+ * Live video in a platform room (#712). Joins `app.video` for `roomId` while the
+ * user is signed in (pass `null` to stay out), publishes `opts.publish` when given
+ * (the room's `publish` action must admit the user), and returns what is on air.
+ * `remotes[].stream` goes on a `<video autoPlay playsInline>` as `srcObject`.
+ *
+ * Usage:
+ * ```tsx
+ * const { remotes, status, error } = useVideo('show:friday', { publish: cameraStream })
+ * ```
+ * `status`: `idle` (not joined), `joining`, `live`, `error` (refused or failed; see `error`).
+ * Pass a stable `opts.publish` stream; a new one rejoins.
+ */
+export function useVideo(roomId: string | null, opts: VideoJoinOptions = {}, app?: ProAppStore) {
+  app = resolveApp(app);
+  const { user } = useAuth(app);
+  const [state, setState] = useState<{ remotes: RemoteVideo[]; status: 'idle' | 'joining' | 'live' | 'error'; error: Error | null }>({ remotes: [], status: 'idle', error: null });
+  const signedIn = !!user;
+  const { publish, quality } = opts;
+
+  useEffect(() => {
+    if (!roomId || !signedIn) { setState({ remotes: [], status: 'idle', error: null }); return; }
+    let cancelled = false;
+    let room: Awaited<ReturnType<typeof app.video.join>> | null = null;
+    setState({ remotes: [], status: 'joining', error: null });
+    app.video.join(roomId, { ...(publish ? { publish } : {}), ...(quality ? { quality } : {}) }).then((r) => {
+      if (cancelled) { r.leave(); return; }
+      room = r;
+      const update = () => setState({ remotes: r.remotes, status: 'live', error: null });
+      r.onRemoteAdded(update);
+      r.onRemoteRemoved(update);
+      update();
+    }).catch((error: Error) => { if (!cancelled) setState({ remotes: [], status: 'error', error }); });
+    return () => { cancelled = true; room?.leave(); };
+  }, [app, roomId, signedIn, publish, quality]);
+
+  return state;
+}

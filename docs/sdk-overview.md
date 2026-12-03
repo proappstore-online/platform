@@ -78,6 +78,15 @@ app.rooms.join(roomId) → room.send() / .onMessage() / .onPeers() / .close()
 //   + .onReconnect()  the socket came back: refetch what you show
 //   `user:<uid>` rooms admit only that user; `mcp.json` `rooms` declares who may join others
 
+// Live audio/video on the Cloudflare Realtime SFU (#712). Admitted by the same `rooms` rule as app.rooms
+// (its `authorize` action); publishing needs the rule's `publish` action. Platform-cookie mode works as is.
+const v = await app.video.join(roomId, { publish: cameraStream, quality: 'high' })  // publish optional; quality 'high'|'medium'|'low'
+v.remotes                  // RemoteVideo[] = { uid, login, stream: MediaStream }  -> <video srcObject>
+v.onRemoteAdded(fn) / v.onRemoteRemoved(fn)   // a publisher's tracks arrive / it stops or leaves
+v.publish(stream) / v.unpublish() / v.leave() / v.localStream
+//   Publishes video with 3 simulcast layers (bitrate capped), max 4 publishers per room.
+//   React: useVideo(roomId | null, { publish?, quality? }) -> { remotes, status, error }
+
 // Secret-injecting API proxy — requires authMode: 'platform-cookie' (calls are
 // bound to the app's own origin; a legacy-bearer call gets 403). The host refuses
 // /.pas/api navigations and requests the browser marks as not same-origin, and

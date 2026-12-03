@@ -40,4 +40,13 @@ describe('validateRooms', () => {
     expect(validateRooms(rule, [{ ...authorize, params: { ...authorize.params, other: { type: 'string' } } } as ToolManifest]))
       .toEqual({ error: 'rooms[0].authorize "can_join": param "other" is required, but a join passes only "room" and "key"' });
   });
+
+  it('accepts an optional publish action, held to the same rules as authorize (#712)', () => {
+    const rule = [{ pattern: 'show:*', authorize: 'can_join', publish: 'can_join' }];
+    expect(validateRooms(rule, [authorize])).toEqual({ rules: [{ prefix: 'show:', authorize: 'can_join', publish: 'can_join' }] });
+    expect(validateRooms([{ ...rule[0], publish: 'nope' }], [authorize])).toEqual({ error: 'rooms[0].publish must name an action in this manifest' });
+    expect(validateRooms(rule, [{ ...authorize, operation: 'execute' } as ToolManifest])).toMatchObject({ error: expect.stringContaining('rooms[0].authorize') });
+    const publishOnly = [authorize, { ...authorize, name: 'can_publish', callers: ['worker'] } as ToolManifest];
+    expect(validateRooms([{ ...rule[0], publish: 'can_publish' }], publishOnly)).toEqual({ error: 'rooms[0].publish "can_publish" must list "user" in its callers' });
+  });
 });

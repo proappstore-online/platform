@@ -182,6 +182,28 @@ room.onReconnect(() => refetch())
 `mcp.json` declares a `rooms` pattern and an authorize action for them; a refused
 join closes `4401 room_forbidden` and is not retried.
 
+### Video (Cloudflare Realtime SFU)
+
+```ts
+const camera = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+const video = await app.video.join('show:friday', { publish: camera })   // omit `publish` to only watch
+video.remotes                       // [{ uid, login, stream }] -> <video autoPlay playsInline>
+video.onRemoteAdded((r) => attach(r.stream))
+video.onRemoteRemoved((uid) => detach(uid))
+video.leave()
+```
+
+React: `const { remotes, status, error } = useVideo('show:friday', { publish: camera })`
+(`@proappstore/sdk/hooks`; `status` is `idle | joining | live | error`).
+
+Use the same room id as `app.rooms`. `join` rejects (`403`) unless the room's `authorize`
+action admits the user, and rejects when `publish` is given but the rule has no `publish`
+action admitting them (`mcp.json`: `"rooms": [{ "pattern": "show:*", "authorize": "...", "publish": "..." }]`).
+Video is published with three simulcast layers under a bitrate ceiling; `quality`
+(`high` default, `medium`, `low`) picks the layer you receive. At most 4 publishers per
+room. Cloudflare credentials never reach the browser; calls go through the platform API
+(platform-cookie mediation included).
+
 ### Proxy (Secret-injecting API proxy)
 
 Call third-party APIs without exposing keys to the client.

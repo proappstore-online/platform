@@ -159,6 +159,16 @@ room.close()
 \`\`\`
 Limits: 32 peers/room, no per-app room cap, no LRU; a room with peers is never evicted (24 h with no peers clears its storage).
 Close codes: 4429 room_full (capacity, no retry), 4401 unauthorized (sign in again). room.onClose(info => info.kind) → 'capacity' | 'auth' | 'network' | 'normal' | 'server'; the SDK only auto-reconnects on network/server.`,
+    video: `## Live Video (Cloudflare Realtime SFU)
+\`\`\`tsx
+const video = await app.video.join('show:friday', { publish: cameraStream, quality: 'high' }) // publish optional
+video.remotes                      // [{ uid, login, stream }] -> <video autoPlay playsInline>, srcObject = stream
+video.onRemoteAdded(r => attach(r.stream)); video.onRemoteRemoved(uid => detach(uid))
+video.publish(stream); video.unpublish(); video.leave()
+// React: const { remotes, status, error } = useVideo('show:friday', { publish: cameraStream })
+\`\`\`
+Same room id and \`mcp.json\` \`rooms\` rule as app.rooms: the rule's \`authorize\` action admits viewers, its \`publish\` action (optional; without it nobody publishes) admits publishers.
+Simulcast (3 layers) with a bitrate ceiling; max 4 publishers per room; \`quality\` high|medium|low picks the layer you receive. Cloudflare credentials stay on the server.`,
     proxy: `## Secret-injecting API Proxy
 \`\`\`tsx
 const res = await app.proxy.fetch('api.example.com/v1/data')

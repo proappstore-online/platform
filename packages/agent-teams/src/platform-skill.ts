@@ -54,7 +54,8 @@ Identity (free, platform-provided — the platform runs the OAuth; no client sec
 - \`<SignInButton>\` props are \`{ app, label?, provider? }\`, where provider is \`'github'\` (default) or \`'google'\`.
 
 Free primitives (capped): \`app.kv\` (per-user key/value), realtime \`app.rooms\`
-(WebSocket; peer/room caps), \`app.proxy.fetch(...)\` (call external APIs with the
+(WebSocket; peer/room caps), live audio/video \`app.video.join(roomId, { publish? })\` (same \`mcp.json\`
+\`rooms\` rule as rooms; its optional \`publish\` action says who may publish), \`app.proxy.fetch(...)\` (call external APIs with the
 user's keys from the vault — keys never touch client code).
 
 Pro primitives (read_docs has exact return shapes — check before assuming fields):

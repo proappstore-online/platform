@@ -11,6 +11,10 @@ import { MAX_ROOM_RULES_PER_APP, ROOM_PATTERN, USER_ROOM_PREFIX, type RoomRule }
  * requires sign-in, lists "user" in its callers, takes no other required param,
  * and is neither scheduled nor step-up (a room join carries no recent sign-in).
  * `user:` is the platform's own and cannot be declared.
+ *
+ * An optional `publish: "<action>"` (#712) names a second action, held to the same
+ * rules, that admits a user to publish video in the room (app.video); without it
+ * nobody may publish.
  */
 export function validateRooms(raw: unknown, tools: ToolManifest[]): { error: string } | { rules: RoomRule[] } {
   if (raw === undefined || raw === null) return { rules: [] };
@@ -19,23 +23,34 @@ export function validateRooms(raw: unknown, tools: ToolManifest[]): { error: str
   for (const [i, item] of raw.entries()) {
     const at = `rooms[${i}]`;
     if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: `${at} must be an object` };
-    const unknown = Object.keys(item).find((k) => k !== 'pattern' && k !== 'authorize');
+    const unknown = Object.keys(item).find((k) => k !== 'pattern' && k !== 'authorize' && k !== 'publish');
     if (unknown) return { error: `${at}: unknown field "${unknown}"` };
-    const { pattern, authorize } = item as { pattern?: unknown; authorize?: unknown };
+    const { pattern, authorize, publish } = item as { pattern?: unknown; authorize?: unknown; publish?: unknown };
     const m = typeof pattern === 'string' ? ROOM_PATTERN.exec(pattern) : null;
     if (!m) return { error: `${at}.pattern must be a lowercase prefix ending in ":" followed by "*", e.g. "chat:*"` };
     const prefix = m[1]!;
     if (prefix === USER_ROOM_PREFIX) return { error: `${at}.pattern: "user:*" is the platform's own (only user <uid> may join user:<uid>)` };
     if (rules.some((r) => r.prefix === prefix)) return { error: `${at}: duplicate pattern "${pattern}"` };
-    const tool = tools.find((t) => t.name === authorize);
-    if (typeof authorize !== 'string' || !tool) return { error: `${at}.authorize must name an action in this manifest` };
-    if (tool.operation !== 'query') return { error: `${at}.authorize "${authorize}" must be a query action (it returns a row when the user may join)` };
-    if (tool.requires_auth !== true) return { error: `${at}.authorize "${authorize}" must require sign-in (it runs as the joining user)` };
-    if (!actionCallers(tool).includes('user')) return { error: `${at}.authorize "${authorize}" must list "user" in its callers` };
-    if (tool.schedule !== undefined || tool.step_up) return { error: `${at}.authorize "${authorize}" cannot be scheduled or require step_up` };
-    const other = Object.entries(tool.params ?? {}).find(([name, p]) => name !== 'room' && name !== 'key' && !p.optional && p.default === undefined);
-    if (other) return { error: `${at}.authorize "${authorize}": param "${other[0]}" is required, but a join passes only "room" and "key"` };
-    rules.push({ prefix, authorize });
+    const authorizeError = checkRoomAction(`${at}.authorize`, authorize, 'it returns a row when the user may join', 'a join', tools);
+    if (authorizeError) return { error: authorizeError };
+    if (publish !== undefined) {
+      const publishError = checkRoomAction(`${at}.publish`, publish, 'it returns a row when the user may publish video', 'a publish check', tools);
+      if (publishError) return { error: publishError };
+    }
+    rules.push({ prefix, authorize: authorize as string, ...(publish === undefined ? {} : { publish: publish as string }) });
   }
   return { rules };
+}
+
+/** The error for a room action (`authorize`, `publish`) that cannot run as the joining user, or null. */
+function checkRoomAction(field: string, name: unknown, returns: string, caller: string, tools: ToolManifest[]): string | null {
+  const tool = tools.find((t) => t.name === name);
+  if (typeof name !== 'string' || !tool) return `${field} must name an action in this manifest`;
+  if (tool.operation !== 'query') return `${field} "${name}" must be a query action (${returns})`;
+  if (tool.requires_auth !== true) return `${field} "${name}" must require sign-in (it runs as the joining user)`;
+  if (!actionCallers(tool).includes('user')) return `${field} "${name}" must list "user" in its callers`;
+  if (tool.schedule !== undefined || tool.step_up) return `${field} "${name}" cannot be scheduled or require step_up`;
+  const other = Object.entries(tool.params ?? {}).find(([n, p]) => n !== 'room' && n !== 'key' && !p.optional && p.default === undefined);
+  if (other) return `${field} "${name}": param "${other[0]}" is required, but ${caller} passes only "room" and "key"`;
+  return null;
 }

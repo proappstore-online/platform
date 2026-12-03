@@ -4,6 +4,7 @@ import { Auth, resolveAuthMode, resolvePrivateApp } from './auth.js';
 import { Kv } from './kv.js';
 import { Counters } from './counters.js';
 import { Rooms } from './rooms.js';
+import { Video } from './video.js';
 import { Roles } from './roles.js';
 import { ApiProxy } from './proxy.js';
 import { UserSecrets } from './user-secrets.js';
@@ -33,6 +34,7 @@ export type { User, Unsubscribe } from './base-types.js';
 export type { AuthMode, AuthProvider, AuthStatus, RegisterOptions } from './auth.js';
 export type { ConnectionState, Room, RoomEvent, RoomMessage, RoomPeer, RoomCloseInfo, RoomCloseKind } from './rooms.js';
 export { ROOM_CLOSE_CODES, classifyClose } from './rooms.js';
+export type { Video, VideoRoom, VideoJoinOptions, VideoQuality, RemoteVideo } from './video.js';
 export type { DefaultRole, RoleAssignment } from './roles.js';
 export { DEFAULT_ROLES } from './roles.js';
 export type {
@@ -117,6 +119,8 @@ export class ProAppStore {
   readonly kv: Kv;
   readonly counters: Counters;
   readonly rooms: Rooms;
+  /** Live audio/video on the Cloudflare Realtime SFU, admitted by the same `rooms` rule as `rooms` (#712): `join(roomId, { publish })`. */
+  readonly video: Video;
   readonly roles: Roles;
   readonly proxy: ApiProxy;
   /** The signed-in user's own secrets for this app (#587): `set`, `delete`, `list` (never values). */
@@ -170,6 +174,7 @@ export class ProAppStore {
       else logs.captureException(error, { operation, result: 'error', errorCode: kind === 'timeout' ? 'timeout' : 'network_error', durationMs, category: 'network' });
     });
     this.rooms = new Rooms(opts.appId, apiBase, this.auth, this.logs);
+    this.video = new Video(opts.appId, apiBase, this.auth, this.rooms);
     this.roles = new Roles(opts.appId, apiBase, this.auth);
     this.proxy = new ApiProxy(opts.appId, apiBase, this.auth);
     this.userSecrets = new UserSecrets(opts.appId, apiBase, this.auth);

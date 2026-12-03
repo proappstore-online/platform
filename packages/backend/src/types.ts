@@ -129,6 +129,18 @@ export interface Env {
   /** Sender number in E.164 format, e.g. "+15551234567". */
   TWILIO_FROM_NUMBER?: string;
   /**
+   * Cloudflare Realtime SFU (#712), backing app.video. The app id and secret are
+   * the Realtime app's; they never reach the browser. Both unset: every
+   * /v1/apps/:id/video route answers 503 "video not configured". The TURN key
+   * is a separate Realtime resource; without it clients get STUN only.
+   *   CF_REALTIME_APP_ID, CF_REALTIME_APP_SECRET
+   *   CF_REALTIME_TURN_KEY_ID, CF_REALTIME_TURN_KEY_TOKEN
+   */
+  CF_REALTIME_APP_ID?: string;
+  CF_REALTIME_APP_SECRET?: string;
+  CF_REALTIME_TURN_KEY_ID?: string;
+  CF_REALTIME_TURN_KEY_TOKEN?: string;
+  /**
    * Comma-separated list of `gh:<id>` strings allowed to approve/reject
    * submissions and to list all submissions across the platform. Other
    * authenticated users see only their own submissions.

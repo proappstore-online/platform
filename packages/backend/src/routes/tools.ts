@@ -399,7 +399,7 @@ export async function replaceAppTools(
     // Room rules (#351), replaced with the manifest: a manifest without `rooms` leaves every room open again.
     db.prepare('DELETE FROM app_room_rules WHERE app_id = ?').bind(appId),
     ...roomsResult.rules.map((r) =>
-      db.prepare('INSERT INTO app_room_rules (app_id, prefix, authorize, created_at) VALUES (?, ?, ?, ?)').bind(appId, r.prefix, r.authorize, now)),
+      db.prepare('INSERT INTO app_room_rules (app_id, prefix, authorize, publish, created_at) VALUES (?, ?, ?, ?, ?)').bind(appId, r.prefix, r.authorize, r.publish ?? null, now)),
     ...(workerResult.worker?.schedules ?? []).map((sch) =>
       db.prepare('INSERT INTO app_worker_schedules (app_id, name, cron, params, created_at) VALUES (?, ?, ?, ?, ?)')
         .bind(appId, sch.name, sch.cron, JSON.stringify(sch.params), now)),
@@ -467,7 +467,7 @@ export async function replaceAppTools(
       storage: storageResult.storage,
       hooks: hooksResult.hooks.map((h) => ({ name: h.name, kind: h.verify.kind, to: h.to === 'worker' ? 'worker' : { action: h.to.action } })),
       connectors: connectorsResult.connectors.map((k) => ({ name: k.name, kind: k.kind, modes: k.modes })),
-      rooms: roomsResult.rules.map((r) => ({ pattern: `${r.prefix}*`, authorize: r.authorize })),
+      rooms: roomsResult.rules.map((r) => ({ pattern: `${r.prefix}*`, authorize: r.authorize, ...(r.publish ? { publish: r.publish } : {}) })),
       warnings },
   };
 }
@@ -695,7 +695,7 @@ async function toolReferences(db: D1Database, appId: string, name: string): Prom
   const [contract, hooks, rooms] = await Promise.all([
     loadContract(db, appId),
     db.prepare('SELECT name, target FROM app_hooks WHERE app_id = ? ORDER BY name').bind(appId).all<{ name: string; target: string }>(),
-    db.prepare('SELECT prefix FROM app_room_rules WHERE app_id = ? AND authorize = ? ORDER BY prefix').bind(appId, name).all<{ prefix: string }>(),
+    db.prepare('SELECT prefix FROM app_room_rules WHERE app_id = ? AND (authorize = ? OR publish = ?) ORDER BY prefix').bind(appId, name, name).all<{ prefix: string }>(),
   ]);
   const refs: string[] = [];
   for (const r of contract?.resources ?? []) {
@@ -708,7 +708,7 @@ async function toolReferences(db: D1Database, appId: string, name: string): Prom
     try { target = JSON.parse(h.target); } catch { continue; }
     if (target && typeof target === 'object' && (target as { action?: unknown }).action === name) refs.push(`hook "${h.name}"`);
   }
-  // #351: a room's authorize action; without it the room would refuse everyone.
+  // #351, #712: a room's authorize or publish action; without it the room would refuse everyone.
   for (const r of rooms.results ?? []) refs.push(`room pattern "${r.prefix}*"`);
   return refs;
 }

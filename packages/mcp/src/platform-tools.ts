@@ -263,7 +263,7 @@ export function registerPlatformTools(server: McpServer, env: Env, getConnection
     "Quick reference for @proappstore/sdk. Start with feature 'shell': every app is wrapped in <AppShell app={app} nav={…}> (the app frame with built-in main navigation) — how to add navigation and a complete minimal app. 'components' lists every UI component (Button, Card, Input, Modal, Tabs, EmptyState, PageHeader, useToast, …). Also covers auth, db, storage, maps, AI, subscriptions, rooms and hooks.",
     {
       feature: z.enum([
-        "all", "shell", "components", "auth", "kv", "counters", "rooms", "proxy",
+        "all", "shell", "components", "auth", "kv", "counters", "rooms", "video", "proxy",
         "db", "storage", "maps", "ai", "notifications", "sms",
         "subscription", "tenant", "hooks", "ui", "recipes", "design_system"
       ]).optional().describe("Specific feature, or 'all' (the default, which starts with 'shell' and 'components'). Building an app? Read 'shell' first.")

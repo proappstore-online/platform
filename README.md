@@ -17,6 +17,7 @@ app.auth          // PAS-owned auth: GitHub default, Google, email magic links
 app.kv            // Per-user key-value storage
 app.counters      // Shared atomic counters
 app.rooms         // Real-time WebSocket rooms
+app.video         // Live audio/video (Cloudflare Realtime SFU) behind the rooms gate
 app.roles         // App-level roles and permissions
 app.proxy         // Secret-injecting API proxy
 app.db            // Per-app SQL database (D1)

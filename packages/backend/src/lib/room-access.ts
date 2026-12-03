@@ -38,11 +38,12 @@ export const ROOM_ID = /^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$/;
 export const ROOM_PATTERN = /^([a-z][a-z0-9_-]{0,31}:)\*$/;
 export const MAX_ROOM_RULES_PER_APP = 20;
 
-export interface RoomRule { prefix: string; authorize: string }
+/** `publish` (#712): the query action that admits a user to publish video in the room; none = nobody may. */
+export interface RoomRule { prefix: string; authorize: string; publish?: string | null }
 export type RoomAccess = 'allowed' | 'denied';
 
 export async function roomRules(db: D1Database, appId: string): Promise<RoomRule[]> {
-  const { results } = await db.prepare('SELECT prefix, authorize FROM app_room_rules WHERE app_id = ?').bind(appId).all<RoomRule>();
+  const { results } = await db.prepare('SELECT prefix, authorize, publish FROM app_room_rules WHERE app_id = ?').bind(appId).all<RoomRule>();
   return results ?? [];
 }
 
@@ -65,8 +66,27 @@ export async function roomAccess(
   if (roomId.startsWith(USER_ROOM_PREFIX)) return roomId === `${USER_ROOM_PREFIX}${user.id}` ? 'allowed' : 'denied';
   const rule = ruleFor(rules ?? await roomRules(env.DB, appId), roomId);
   if (!rule) return 'allowed';
+  return runRoomAction(env, appId, roomId, rule.prefix, rule.authorize, user);
+}
+
+/**
+ * Whether `user` may publish video in `roomId` (#712): the room's rule names a
+ * `publish` action and it returns a row for them. A room with no rule, or a rule
+ * without `publish`, lets nobody publish. Fails closed like {@link roomAccess}.
+ */
+export async function roomPublishAccess(
+  env: Env, appId: string, roomId: string, user: { id: string; roles: string[] }, rules?: RoomRule[],
+): Promise<RoomAccess> {
+  const rule = ruleFor(rules ?? await roomRules(env.DB, appId), roomId);
+  if (!rule?.publish) return 'denied';
+  return runRoomAction(env, appId, roomId, rule.prefix, rule.publish, user);
+}
+
+async function runRoomAction(
+  env: Env, appId: string, roomId: string, prefix: string, action: string, user: { id: string; roles: string[] },
+): Promise<RoomAccess> {
   try {
-    const rows = await queryAsUser(env, appId, rule.authorize, { room: roomId, key: roomId.slice(rule.prefix.length) }, user);
+    const rows = await queryAsUser(env, appId, action, { room: roomId, key: roomId.slice(prefix.length) }, user);
     return rows.length > 0 ? 'allowed' : 'denied';
   } catch (e) {
     if (e instanceof WorkerCallError && e.code !== 'Failed' && e.code !== 'Unavailable') return 'denied';

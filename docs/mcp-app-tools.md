@@ -1076,6 +1076,20 @@ room re-runs the rule on its open sockets every 60 s, so a membership you revoke
 closes within a minute. Deleting an action a room pattern names is refused (409)
 until the pattern is removed.
 
+**Video** (`app.video`, #712) rides the same rule. A room's `authorize` action also
+admits a user to its video. Add `"publish": "<action>"` beside `authorize` to say who may
+*publish*; it is held to the same rules as `authorize` (a `query` action that requires
+sign-in, lists `"user"` in its callers and takes only `room` and `key`). Without it
+nobody publishes and everyone the room admits only watches:
+
+```json
+"rooms": [{ "pattern": "show:*", "authorize": "can_join_show", "publish": "can_go_live" }]
+```
+
+A publish check is re-run on every publish call, so revoking it stops the next track.
+At most 4 publishers per room (a fifth gets 409). Video runs on the Cloudflare Realtime
+SFU; the app never holds its credentials.
+
 **Publishing** is for the app worker only: `pas.rooms.publish(roomId, data)`
 (see [App workers](./app-workers.md#rooms-notify-connected-clients)). Browsers
 receive it with `room.onEvent()`; a peer can never send one.
