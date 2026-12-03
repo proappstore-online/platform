@@ -1,3 +1,7 @@
+---
+description: "How the two dedicated store reviewer accounts for the PAS companion sign in, how their credentials are provisioned and how access is revoked."
+---
+
 # Store reviewer access
 
 The companion uses two dedicated ordinary identities: `google-review` (`review:google`) and

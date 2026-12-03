@@ -2,12 +2,12 @@ import type { Env } from '../types.js';
 import { timingSafeEqual } from './bytes.js';
 
 /** Deliberately not a general password provider or an arbitrary user-id mapping. */
-export const REVIEWERS = {
+const REVIEWERS = {
   'apple-review': { id: 'review:apple', name: 'Apple Review' },
   'google-review': { id: 'review:google', name: 'Google Play Review' },
 } as const;
-export type ReviewerName = keyof typeof REVIEWERS;
-export const REVIEWER_ITERATIONS = 100_000; // Workers WebCrypto ceiling; generated passwords have 256 random bits.
+type ReviewerName = keyof typeof REVIEWERS;
+const REVIEWER_ITERATIONS = 100_000; // Workers WebCrypto ceiling; generated passwords have 256 random bits.
 export const REVIEW_MODE_COOKIE = '__Host-pas_review_mode';
 
 interface Credential {
