@@ -28,7 +28,7 @@ const SFU_BASE = 'https://rtc.live.cloudflare.com/v1';
 /** Publisher sessions open at once in one room. */
 export const MAX_PUBLISHERS_PER_ROOM = 4;
 /** Ceiling for one published video track (the top simulcast layer), bits per second. The SDK applies it to the sender. */
-export const MAX_VIDEO_BITRATE = 1_500_000;
+const MAX_VIDEO_BITRATE = 1_500_000;
 const MAX_TRACKS_PER_REQUEST = 4;
 /** A session older than this no longer counts as open (a crashed client never says leave). */
 const SESSION_TTL_MS = 6 * 60 * 60_000;
