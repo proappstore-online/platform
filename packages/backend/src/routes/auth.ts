@@ -14,6 +14,7 @@
 
 import { APP_CONTEXT_HEADER } from '../lib/app-context.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
 import { credentialContext, internalTokenOk, mintSession, verifySession, type NewSession, type SessionClaims, turnstileEnabled, turnstileFailure, turnstileTokenFrom, verifyTurnstile } from '@proappstore/build-core';
 import type { Context } from 'hono';
@@ -34,6 +35,7 @@ import { recordAuthFailure, recordOperationFailure } from '../lib/operation-log.
 import { isReservedId } from './app-directory.js';
 import { APP_ID_RE } from './validation.js';
 import { googleConsentReturnTo } from '../lib/google-calendar-common.js';
+import { REVIEW_MODE_COOKIE, reviewerAccessAllowed, reviewerCredentials, verifyReviewerPassword } from '../lib/reviewer.js';
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -47,6 +49,7 @@ export async function requireClaims(c: Context<{ Bindings: Env }>): Promise<Sess
   if (!header?.startsWith('Bearer ')) throw new HttpError('missing bearer token', 401);
   const claims = await verifySession(header.slice(7), c.env.SESSION_SIGNING_KEY);
   if (!claims) throw new HttpError('invalid or expired session', 401);
+  if (!reviewerAccessAllowed(claims.uid, c.env)) throw new HttpError('review access disabled', 401);
   return claims;
 }
 
@@ -380,6 +383,184 @@ authRoutes.post('/auth/code/exchange', async (c) => {
   return c.json({ token });
 });
 
+interface SignInDelivery {
+  userId: string;
+  login: string;
+  avatarUrl: string | null;
+  authMethod: string;
+  returnTo: string;
+  appId: string | undefined;
+  responseMode: 'fragment' | 'query' | 'broker';
+  /** Never elevate, even on a first-party host (the store-review identities). */
+  userOnly?: boolean;
+}
+
+/** Mint the session for a signed-in user and send the browser back to `returnTo` in `responseMode`. */
+async function deliverSession(c: Context<{ Bindings: Env }>, p: SignInDelivery): Promise<Response> {
+  const { userId, returnTo, appId, responseMode } = p;
+  const dest = new URL(returnTo);
+  // SECURITY (#56): a session delivered to an app origin (any app subdomain or
+  // BYO custom domain — JS the creator controls) must NOT carry platform
+  // `creator`/`admin`. Otherwise a creator could phish a victim through the
+  // legitimate API and capture (or drive, via cookie mediation) a
+  // platform-privileged token. App + team access is derived server-side from
+  // the DB (team_members / app_roles), NOT from these platform roles, so apps
+  // keep working with a plain `user` token. Only first-party PAS surfaces
+  // (console/dashboard/admin/agents/apex/localhost) receive elevated roles.
+  const roles = isFirstPartyHost(dest.hostname) && !p.userOnly ? rolesFor(userId, c.env) : ['user'];
+  // #535: the same first-party/app-origin split that decides `roles` also decides the verified
+  // credential context — an app-origin destination gets `app_bound` to the REAL app resolved from
+  // the destination (never the caller-supplied `app_id`), never first-party. When no app can be
+  // resolved (e.g. an intermediate broker hop) the session asserts no audience, which denies
+  // governance by default rather than guessing one.
+  // The connector receiver redeems the query code on the API origin without
+  // returning a JWT to an app. Do not classify arbitrary API paths or modes
+  // as first-party, and keep the platform role decision above unchanged.
+  const consentSignIn = responseMode === 'query' && googleConsentReturnTo(c.env, dest);
+  const cred = isFirstPartyHost(dest.hostname) || consentSignIn
+    ? credentialContext('first_party_session')
+    : await resolveAppOrigin(c.env, dest.hostname).then((resolved) => resolved ? credentialContext('app_bound', resolved) : undefined);
+  const claims: NewSession = { uid: userId, login: p.login, avatarUrl: p.avatarUrl, roles, auth_time: Math.floor(Date.now() / 1000), auth_method: p.authMethod, ...(cred ? { cred } : {}) };
+
+  // SECURITY (#87, #110): `query` no longer means "the token, in the query
+  // string". It means "a one-time code, redeemed server-to-server". A query
+  // parameter reaches servers — CDN and edge access logs, Referer headers,
+  // browser history — and the old `?session=` value was a directly reusable
+  // Bearer for the life of the session.
+  //
+  // The parameter itself has to stay. It is the only signal separating a
+  // server-side callback (the host worker and the MCP provider, which can
+  // redeem a code over HTTP) from a browser SPA (which reads the fragment in
+  // JS). Removing it would either break those two flows or force every app's
+  // SDK onto a fragment-based code exchange — a contract change for the whole
+  // fleet, not a security fix.
+  //
+  // The fragment branch is unchanged: fragments are never sent to servers, so
+  // they were never the leak this addresses.
+  //
+  // RETIREMENT (#196): the fragment is the only sign-in path a legacy-bearer
+  // bundle has, so it survives until the hosted fleet is rebuilt on an SDK
+  // that defaults to platform-cookie (≥ 1.16.46). Until then every legacy
+  // sign-in to an app origin is logged so the remaining fleet is visible in
+  // Workers logs; once the log goes quiet, RETIRE_FRAGMENT_DELIVERY=1 turns
+  // the app-origin fragment into `#auth_error=fragment_delivery_retired`
+  // (the SDK surfaces it via `auth.authError`) with no token issued.
+  // First-party surfaces keep the fragment regardless of the flag.
+  if (responseMode === 'broker') {
+    // The one-time code never enters a URL.  The broker callback consumes it
+    // directly from this short-lived HttpOnly cookie and binds the resulting
+    // session to the immutable request in its own route.
+    setCookie(c, BROKER_LOGIN_CODE_COOKIE, await issueExchangeCode(c.env.DB, claims, Date.now()), {
+      httpOnly: true, secure: true, sameSite: 'Lax', path: '/v1/mcp/broker/v2/', maxAge: 600,
+    });
+  } else if (responseMode === 'query') {
+    dest.searchParams.set('code', await issueExchangeCode(c.env.DB, claims, Date.now()));
+  } else if (!isFirstPartyHost(dest.hostname) && c.env.RETIRE_FRAGMENT_DELIVERY === '1') {
+    dest.hash = 'auth_error=fragment_delivery_retired';
+  } else {
+    if (!isFirstPartyHost(dest.hostname)) {
+      console.warn('[pas_session-fragment] legacy fragment delivery to non-first-party host', { appId, hostname: dest.hostname });
+    }
+    const token = await mintSession(claims, c.env.SESSION_SIGNING_KEY);
+    dest.hash = `pas_session=${encodeURIComponent(token)}`;
+  }
+  return c.redirect(dest.toString(), 302);
+}
+
+// ── Store reviewer sign-in (#713) ──────────────────────────
+// Two fixed, password-verified identities for Google Play / App Store review. Not a
+// general password provider: see lib/reviewer.ts and docs/store-review-access.md.
+
+const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+
+// This cookie only selects a login screen; it grants no access. It lets a reviewer use the
+// existing SDK sign-in buttons in Run/settings without changing any app binary.
+authRoutes.use('/auth/:provider/start', async (c, next) => {
+  let leaveReviewMode = false;
+  if (PROVIDERS.has(c.req.param('provider') as Provider)) {
+    if (c.req.query('reviewer_mode') === 'off') {
+      leaveReviewMode = true;
+    } else if (getCookie(c, REVIEW_MODE_COOKIE) === '1' && Object.keys(reviewerCredentials(c.env)).length) {
+      const url = new URL(c.req.url);
+      url.pathname = '/v1/auth/reviewer/start';
+      return c.redirect(url.toString(), 302);
+    }
+  }
+  await next();
+  if (leaveReviewMode) deleteCookie(c, REVIEW_MODE_COOKIE, { secure: true, path: '/' });
+});
+
+authRoutes.use('/auth/reviewer/*', bodyLimit({ maxSize: 4096, onError: (c) => c.text('Sign-in form too large.', 413) }));
+authRoutes.use('/auth/reviewer/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  c.header('Referrer-Policy', 'same-origin');
+  c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  await next();
+});
+
+/** Decode the browser-bound state written by /auth/reviewer/start; null unless it is a reviewer state. */
+function reviewerState(stateRaw: string): { r: string; m: 'fragment' | 'query'; a: string | undefined } | null {
+  try {
+    const b64 = stateRaw.replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as OAuthState & { t?: string };
+    if (parsed.t !== 'reviewer' || !parsed.r) return null;
+    return { r: parsed.r, m: parsed.m === 'query' ? 'query' : 'fragment', a: parsed.a || undefined };
+  } catch {
+    return null;
+  }
+}
+
+authRoutes.get('/auth/reviewer/start', async (c) => {
+  if (!Object.keys(reviewerCredentials(c.env)).length) return c.text('Review access is unavailable.', 404);
+  const returnTo = c.req.query('return_to') || '';
+  const appId = c.req.query('app_id') || undefined;
+  if (!(await returnToAllowed(c.env, returnTo, appId))) return c.text('invalid return_to', 400);
+  const state = btoa(JSON.stringify({ r: returnTo, m: c.req.query('response_mode') === 'query' ? 'query' : 'fragment', n: crypto.randomUUID(), a: appId, t: 'reviewer' }))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  // Same browser binding as the OAuth flows: the POST must carry this cookie, and consumes it.
+  setCookie(c, STATE_COOKIE, state, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: 600 });
+  const normal = new URL(c.req.url);
+  normal.pathname = '/v1/auth/github/start';
+  normal.searchParams.set('reviewer_mode', 'off');
+  return c.html(
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reviewer sign-in · ProAppStore</title><style>body{font:17px system-ui;max-width:440px;margin:48px auto;padding:24px;color:#241638;background:#faf8ff}label,input,button{display:block}input,button{box-sizing:border-box;width:100%;font:inherit;padding:12px;margin:8px 0 20px;border:1px solid #64748b;border-radius:8px}button{background:#6d28d9;color:#fff;border:0}a{color:#6d28d9}@media(prefers-color-scheme:dark){body{background:#1a1026;color:#e9e1f5}a{color:#c4b5fd}}</style><main><h1>Reviewer sign-in</h1><p>Use the review account supplied in the store review instructions. No email code is needed.</p>${appId ? `<p>Continue to ${escapeHtml(appId)}.</p>` : ''}<form method="post" action="/v1/auth/reviewer/login"><input type="hidden" name="state" value="${escapeHtml(state)}"><label for="username">Username</label><input id="username" name="username" autocomplete="username" maxlength="32" required><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required><button>Sign in</button></form><p>This browser will offer reviewer sign-in for other ProAppStore apps too.</p><a href="${escapeHtml(normal.toString())}">Use normal sign-in instead</a></main></html>`,
+  );
+});
+
+authRoutes.post('/auth/reviewer/login', async (c) => {
+  if (!Object.keys(reviewerCredentials(c.env)).length) return c.text('Review access is unavailable.', 404);
+  if (c.req.header('Origin') !== new URL(c.req.url).origin) return c.text('Invalid sign-in origin.', 403);
+  if (!c.req.header('Content-Type')?.startsWith('application/x-www-form-urlencoded')) return c.text('Expected sign-in form.', 415);
+  // Durable per-IP window, claimed before password hashing; deliberately no per-account lockout that
+  // an attacker could exhaust to keep store reviewers out from other networks.
+  const ipHash = await hashExchangeCode(c.req.header('cf-connecting-ip') ?? 'unknown');
+  if (!(await claimAttempt(c.env.DB, `reviewlogin:${ipHash}`, Date.now(), 20))) {
+    c.header('Retry-After', '900');
+    return c.text('Too many attempts. Try again in 15 minutes.', 429);
+  }
+  const form = await c.req.parseBody();
+  if (typeof form.state !== 'string' || typeof form.username !== 'string' || typeof form.password !== 'string') return c.text('Invalid sign-in form.', 400);
+  const cookieState = getCookie(c, STATE_COOKIE);
+  const state = cookieState && cookieState === form.state ? reviewerState(form.state) : null;
+  if (!state || !(await returnToAllowed(c.env, state.r, state.a))) return c.text('Invalid review sign-in.', 400);
+  const reviewer = await verifyReviewerPassword(c.env, form.username, form.password);
+  if (!reviewer) return c.text('Username or password is incorrect. Go back to try again.', 401);
+  deleteCookie(c, STATE_COOKIE, { path: '/', secure: true });
+  // Single use on the server too, so a replayed cookie+form is refused. The window (15 min) outlives the state's 10.
+  if (!(await claimAttempt(c.env.DB, `reviewstate:${await hashExchangeCode(form.state)}`, Date.now(), 1))) return c.text('Invalid review sign-in.', 400);
+  // Only these two identities can be created: no email matching, existing-account
+  // impersonation, creator role or admin role is involved.
+  const now = Date.now();
+  await c.env.DB.prepare(
+    `INSERT INTO users (id, provider, provider_id, login, created_at, last_login_at)
+     VALUES (?1, 'reviewer', ?2, ?2, ?3, ?3)
+     ON CONFLICT(id) DO UPDATE SET last_login_at = excluded.last_login_at`,
+  ).bind(reviewer.id, form.username, now).run();
+  setCookie(c, REVIEW_MODE_COOKIE, '1', { secure: true, httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 30 * 24 * 3600 });
+  console.info('reviewer_signin', { userId: reviewer.id, appId: state.a });
+  return deliverSession(c, { userId: reviewer.id, login: reviewer.name, avatarUrl: null, authMethod: 'reviewer', returnTo: state.r, appId: state.a, responseMode: state.m, userOnly: true });
+});
+
 // ── GET /v1/auth/:provider/start ───────────────────────────
 authRoutes.get('/auth/:provider/start', async (c) => {
   const provider = c.req.param('provider') as Provider;
@@ -475,73 +656,7 @@ authRoutes.get('/auth/:provider/callback', async (c) => {
          avatar_url = excluded.avatar_url, last_login_at = excluded.last_login_at`,
     ).bind(userId, provider, profile.providerId, profile.login, profile.email, profile.avatarUrl, now).run();
 
-    const dest = new URL(returnTo);
-    // SECURITY (#56): a session delivered to an app origin (any app subdomain or
-    // BYO custom domain — JS the creator controls) must NOT carry platform
-    // `creator`/`admin`. Otherwise a creator could phish a victim through the
-    // legitimate API and capture (or drive, via cookie mediation) a
-    // platform-privileged token. App + team access is derived server-side from
-    // the DB (team_members / app_roles), NOT from these platform roles, so apps
-    // keep working with a plain `user` token. Only first-party PAS surfaces
-    // (console/dashboard/admin/agents/apex/localhost) receive elevated roles.
-    const roles = isFirstPartyHost(dest.hostname) ? rolesFor(userId, c.env) : ['user'];
-    // #535: the same first-party/app-origin split that decides `roles` also decides the verified
-    // credential context — an app-origin destination gets `app_bound` to the REAL app resolved from
-    // the destination (never the caller-supplied `app_id`), never first-party. When no app can be
-    // resolved (e.g. an intermediate broker hop) the session asserts no audience, which denies
-    // governance by default rather than guessing one.
-    // The connector receiver redeems the query code on the API origin without
-    // returning a JWT to an app. Do not classify arbitrary API paths or modes
-    // as first-party, and keep the platform role decision above unchanged.
-    const consentSignIn = responseMode === 'query' && googleConsentReturnTo(c.env, dest);
-    const cred = isFirstPartyHost(dest.hostname) || consentSignIn
-      ? credentialContext('first_party_session')
-      : await resolveAppOrigin(c.env, dest.hostname).then((resolved) => resolved ? credentialContext('app_bound', resolved) : undefined);
-    const claims: NewSession = { uid: userId, login: profile.login, avatarUrl: profile.avatarUrl, roles, auth_time: Math.floor(Date.now() / 1000), auth_method: provider, ...(cred ? { cred } : {}) };
-
-    // SECURITY (#87, #110): `query` no longer means "the token, in the query
-    // string". It means "a one-time code, redeemed server-to-server". A query
-    // parameter reaches servers — CDN and edge access logs, Referer headers,
-    // browser history — and the old `?session=` value was a directly reusable
-    // Bearer for the life of the session.
-    //
-    // The parameter itself has to stay. It is the only signal separating a
-    // server-side callback (the host worker and the MCP provider, which can
-    // redeem a code over HTTP) from a browser SPA (which reads the fragment in
-    // JS). Removing it would either break those two flows or force every app's
-    // SDK onto a fragment-based code exchange — a contract change for the whole
-    // fleet, not a security fix.
-    //
-    // The fragment branch is unchanged: fragments are never sent to servers, so
-    // they were never the leak this addresses.
-    //
-    // RETIREMENT (#196): the fragment is the only sign-in path a legacy-bearer
-    // bundle has, so it survives until the hosted fleet is rebuilt on an SDK
-    // that defaults to platform-cookie (≥ 1.16.46). Until then every legacy
-    // sign-in to an app origin is logged so the remaining fleet is visible in
-    // Workers logs; once the log goes quiet, RETIRE_FRAGMENT_DELIVERY=1 turns
-    // the app-origin fragment into `#auth_error=fragment_delivery_retired`
-    // (the SDK surfaces it via `auth.authError`) with no token issued.
-    // First-party surfaces keep the fragment regardless of the flag.
-    if (responseMode === 'broker') {
-      // The one-time code never enters a URL.  The broker callback consumes it
-      // directly from this short-lived HttpOnly cookie and binds the resulting
-      // session to the immutable request in its own route.
-      setCookie(c, BROKER_LOGIN_CODE_COOKIE, await issueExchangeCode(c.env.DB, claims, Date.now()), {
-        httpOnly: true, secure: true, sameSite: 'Lax', path: '/v1/mcp/broker/v2/', maxAge: 600,
-      });
-    } else if (responseMode === 'query') {
-      dest.searchParams.set('code', await issueExchangeCode(c.env.DB, claims, Date.now()));
-    } else if (!isFirstPartyHost(dest.hostname) && c.env.RETIRE_FRAGMENT_DELIVERY === '1') {
-      dest.hash = 'auth_error=fragment_delivery_retired';
-    } else {
-      if (!isFirstPartyHost(dest.hostname)) {
-        console.warn('[pas_session-fragment] legacy fragment delivery to non-first-party host', { appId, hostname: dest.hostname });
-      }
-      const token = await mintSession(claims, c.env.SESSION_SIGNING_KEY);
-      dest.hash = `pas_session=${encodeURIComponent(token)}`;
-    }
-    return c.redirect(dest.toString(), 302);
+    return await deliverSession(c, { userId, login: profile.login, avatarUrl: profile.avatarUrl, authMethod: provider, returnTo, appId, responseMode });
   } catch {
     return fail('server_error');
   }

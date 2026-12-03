@@ -3,6 +3,7 @@ import type { Env } from '../types.js';
 import { HttpError } from './auth.js';
 import { readCapped } from '../routes/hooks.js';
 import { actionCallers, type ToolManifest } from './action-sql.js';
+import { reviewerAccessAllowed } from './reviewer.js';
 
 export const NATIVE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const NATIVE_LOCATION = 'location.background';
@@ -119,6 +120,7 @@ export async function nativeDevice(c: Context<{ Bindings: Env }>): Promise<Nativ
   const row = await c.env.DB.prepare('SELECT id, user_id, label, expires_at FROM native_devices WHERE token_hash = ? AND expires_at > ?')
     .bind(await nativeHash(token), Date.now()).first<NativeDevice>();
   if (!row) throw new HttpError('Device connection expired or was disconnected.', 401);
+  if (!reviewerAccessAllowed(row.user_id, c.env)) throw new HttpError('Review access disabled.', 401);
   return row;
 }
 export async function nativeGrants(db: D1Database, deviceId: string): Promise<NativeGrant[]> {

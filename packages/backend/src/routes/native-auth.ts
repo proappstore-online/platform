@@ -7,6 +7,7 @@ import { HttpError } from '../lib/auth.js';
 import { claimAttempt } from '../lib/credential-rate-limit.js';
 import { nativeBody, nativeHash, nativeRandom } from '../lib/native-companion.js';
 import { isChildAccount } from '../lib/user-flags.js';
+import { reviewerAccessAllowed, reviewerCredentials } from '../lib/reviewer.js';
 import { redeemExchangeCode } from './auth.js';
 
 export const nativeAuthRoutes = new Hono<{ Bindings: Env }>();
@@ -64,7 +65,10 @@ nativeAuthRoutes.get('/native/auth/authorize', browserPage(async c => {
   setCookie(c, COOKIE, `${id}.${nonce}`, { secure: true, httpOnly: true, sameSite: 'Lax', path: '/', maxAge: PAIRING_MS / 1000 });
   const returnTo = `${base(c)}${PREFIX}/callback`;
   const login = (provider: string) => `${base(c)}/v1/auth/${provider}/start?response_mode=query&return_to=${encodeURIComponent(returnTo)}`;
-  return page(c, `<h1>Connect your phone</h1><p>Sign in with the same account you use in your PAS apps.</p><p>Device: ${escape(pairing.label)}</p><small>Check this code matches your phone: ${id.slice(0, 8).toUpperCase()}</small><a href="${escape(login('google'))}">Continue with Google</a><a href="${escape(login('github'))}">Continue with GitHub</a><p>This connects your account. Location sharing stays off until you enable an app on your phone.</p>`);
+  const reviewLink = Object.keys(reviewerCredentials(c.env)).length
+    ? `<a href="${escape(`${base(c)}/v1/auth/reviewer/start?response_mode=query&return_to=${encodeURIComponent(returnTo)}`)}">Reviewer sign-in</a>`
+    : '';
+  return page(c, `<h1>Connect your phone</h1><p>Sign in with the same account you use in your PAS apps.</p><p>Device: ${escape(pairing.label)}</p><small>Check this code matches your phone: ${id.slice(0, 8).toUpperCase()}</small><a href="${escape(login('google'))}">Continue with Google</a><a href="${escape(login('github'))}">Continue with GitHub</a>${reviewLink}<p>This connects your account. Location sharing stays off until you enable an app on your phone.</p>`);
 }));
 async function browserPairing(c: Ctx): Promise<{ pairing: Pairing; nonce: string }> {
   const [id, nonce] = (getCookie(c, COOKIE) ?? '').split('.');
@@ -78,7 +82,7 @@ nativeAuthRoutes.get('/native/auth/callback', browserPage(async c => {
   const code = c.req.query('code') ?? '';
   const session = code ? await redeemExchangeCode(c.env, code) : null;
   const claims = session ? await verifySession(session, c.env.SESSION_SIGNING_KEY) : null;
-  if (!claims) throw new HttpError('Sign-in did not finish. Start again from the ProAppStore app on your phone.', 401);
+  if (!claims || !reviewerAccessAllowed(claims.uid, c.env)) throw new HttpError('Sign-in did not finish. Start again from the ProAppStore app on your phone.', 401);
   if (await isChildAccount(c.env.DB, claims.uid)) {
     // Deleting the pairing makes the phone's /complete answer 403, which clears its pairing.
     await c.env.DB.prepare('DELETE FROM native_pairings WHERE id = ?').bind(pairing.id).run();
@@ -113,6 +117,7 @@ nativeAuthRoutes.post('/native/auth/complete', async c => {
   if (!consumed) throw new HttpError('Connection already used. Start again.', 409);
   // A child flag set between callback and complete still refuses the device.
   if (await isChildAccount(c.env.DB, consumed.user_id)) throw new HttpError(CHILD_REFUSED, 403);
+  if (!reviewerAccessAllowed(consumed.user_id, c.env)) throw new HttpError('Review access disabled.', 403);
   const id = nativeRandom(), token = `ndev_${nativeRandom()}`, now = Date.now();
   await c.env.DB.prepare('INSERT INTO native_devices (id, user_id, label, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(id, consumed.user_id, consumed.label, await nativeHash(token), now, now + 90 * 24 * 60 * 60_000).run();

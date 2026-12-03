@@ -4,6 +4,7 @@ import type { Env } from '../types.js';
 import { asAppId, asUserId } from './accounts/contract.js';
 import { authorize, classifyDivergence, LEGACY_MIN_ROLE_PERMISSION, type Principal } from './accounts/authorize.js';
 import { parseCredentialContext, type CredentialContext } from './accounts/credential-context.js';
+import { reviewerAccessAllowed } from './reviewer.js';
 
 export class HttpError extends Error {
   constructor(
@@ -54,6 +55,7 @@ export async function requireUser(c: Context<{ Bindings: Env }>): Promise<FasUse
   if (!claims) {
     throw new HttpError('invalid or expired session', 401);
   }
+  if (!reviewerAccessAllowed(claims.uid, c.env)) throw new HttpError('review access disabled', 401);
   return {
     id: claims.uid,
     login: claims.login ?? claims.uid,
