@@ -39,6 +39,14 @@ on:
         description: "Verify the uploaded build with the app's synthetic test:referral-readiness script and attest referral protocol v1"
         type: boolean
         default: false
+      explain:
+        description: "Compile every mcp.json statement against the app's live D1 before tool registration, keylessly (#707): auto (when mcp.json exists; failures are reported as warnings and block nothing), true (any statement that does not compile, or an unreachable database, fails the deploy), or false"
+        type: string
+        default: auto
+      verify-build-sha:
+        description: "Refuse the upload unless this commit is stamped into the build output (#707): false (default), auto/true (github.sha, or its first 7 characters, appears in a file of the build output), or the path of the app's own script (run with PAS_BUILD_SHA and PAS_DIST_DIR set; a nonzero exit fails the deploy)"
+        type: string
+        default: "false"
     secrets:
       RUNNER_BILLING_TOKEN:
         description: "Repo-level runner billing token (private repos only); passed by `secrets: inherit`"
@@ -86,7 +94,15 @@ jobs:
           E2E: ${{ inputs.e2e }}
           MARKETING: ${{ inputs.marketing }}
           SOURCE_MAPS: ${{ inputs.source-maps }}
+          EXPLAIN: ${{ inputs.explain }}
+          VERIFY_BUILD_SHA: ${{ inputs.verify-build-sha }}
         run: |
+          case "$EXPLAIN" in auto|true|false) ;; *) echo "::error::input explain must be auto, true or false (got '$EXPLAIN')"; exit 1 ;; esac
+          # A script path must stay inside the repository: no absolute path, no '..'.
+          case "$VERIFY_BUILD_SHA" in
+            /*|*..*|*[[:space:]]*) echo "::error::input verify-build-sha must be false, auto, true or a relative script path inside the repository (got '$VERIFY_BUILD_SHA')"; exit 1 ;;
+            '') echo "::error::input verify-build-sha must not be empty (use false)"; exit 1 ;;
+          esac
           case "$E2E" in auto|e2e|web|none) ;; *) echo "::error::input e2e must be auto, e2e, web or none (got '$E2E')"; exit 1 ;; esac
           case "$MARKETING" in auto|true|false) ;; *) echo "::error::input marketing must be auto, true or false (got '$MARKETING')"; exit 1 ;; esac
           case "$SOURCE_MAPS" in auto|false) ;; *) echo "::error::input source-maps must be auto or false (got '$SOURCE_MAPS')"; exit 1 ;; esac
@@ -135,6 +151,8 @@ jobs:
       - name: Build
         env:
           VITE_COMMIT_SHA: ${{ github.sha }}
+          # #707: the release stamp an app's build embeds (read by verify-build-sha below).
+          VITE_BUILD_SHA: ${{ github.sha }}
         run: |
           # Fail closed (#204): a failing build script — its tsc, or the pas check
           # prebuild — fails the deploy, and nothing is uploaded. Only a bundle with
@@ -191,6 +209,58 @@ jobs:
             echo "::error::$dir has no index.html — refusing to deploy (sync --delete would wipe the live app)"; exit 1
           fi
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the release stamp (this commit is in the build)
+        if: inputs.verify-build-sha != 'false'
+        env:
+          VERIFY: ${{ inputs.verify-build-sha }}
+          PAS_BUILD_SHA: ${{ github.sha }}
+          PAS_DIST_DIR: ${{ steps.dist.outputs.dir }}
+        run: |
+          # #707: the release-stamp gate (chess-clubs#215), before anything is uploaded. A build that
+          # does not carry the commit being deployed is a stale or mixed build; refuse it rather than
+          # ship it under this commit's name. The app builds the stamp from VITE_BUILD_SHA (set in Build).
+          #   auto / true  the platform check: the full commit id, or its first 7 characters standing alone,
+          #                appears in a text file of the build output.
+          #   <path>       the app's own check (e.g. web/scripts/verify-build-sha.mjs), run from the repo root
+          #                with PAS_BUILD_SHA, PAS_DIST_DIR and VITE_BUILD_SHA set; a nonzero exit fails the deploy.
+          case "$VERIFY" in
+            auto|true) ;;
+            *)
+              [ -f "$VERIFY" ] || { echo "::error::verify-build-sha script $VERIFY does not exist"; exit 1; }
+              VITE_BUILD_SHA="$PAS_BUILD_SHA" node "$VERIFY" || { echo "::error::$VERIFY refused the build: it does not carry commit $PAS_BUILD_SHA"; exit 1; }
+              echo "Release stamp verified by $VERIFY"
+              exit 0 ;;
+          esac
+          node --input-type=module <<'JS'
+          import { readdirSync, readFileSync, statSync } from 'node:fs';
+          import { join } from 'node:path';
+          const sha = String(process.env.PAS_BUILD_SHA ?? '').toLowerCase();
+          const root = process.env.PAS_DIST_DIR;
+          if (!/^[0-9a-f]{40}$/.test(sha)) { console.log('::error::github.sha is not a commit id: ' + sha); process.exit(1); }
+          const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|pdf|zip|gz|br|wasm|map)$/i;
+          const short = new RegExp('(?<![0-9a-f])' + sha.slice(0, 7) + '(?![0-9a-f])', 'i');
+          let scanned = 0;
+          let found = null;
+          const walk = (dir) => {
+            for (const name of readdirSync(dir).sort()) {
+              if (found) return;
+              const full = join(dir, name);
+              const st = statSync(full);
+              if (st.isDirectory()) { walk(full); continue; }
+              if (BINARY.test(name) || st.size > 25 * 1024 * 1024) continue;
+              scanned += 1;
+              const text = readFileSync(full, 'utf8');
+              if (text.toLowerCase().includes(sha) || short.test(text)) { found = full; return; }
+            }
+          };
+          walk(root);
+          if (!found) {
+            console.log('::error::the build output carries no stamp of commit ' + sha + ' (' + scanned + ' file(s) scanned in ' + root + '). Embed VITE_BUILD_SHA in the build, or point verify-build-sha at the app\'s own script.');
+            process.exit(1);
+          }
+          console.log('Release stamp verified: commit ' + sha.slice(0, 7) + ' found in ' + found);
+          JS
 
       - name: Code-health scan (VCQA, report-only)
         continue-on-error: true
@@ -270,6 +340,35 @@ jobs:
           else
             echo "::error::app worker deploy refused: $(echo "$RESP" | jq -c '.error // .')"; exit 1
           fi
+
+      - name: Compile every action against the live database (EXPLAIN gate, keyless)
+        if: inputs.explain != 'false' && hashFiles('mcp.json') != '' && github.event.repository.name != 'template-app'
+        env:
+          EXPLAIN: ${{ inputs.explain }}
+        run: |
+          # #707: compile every mcp.json statement against this app's live D1 BEFORE tool registration,
+          # because a SQLite/D1 update can stop valid SQL compiling with no app change. Nothing executes
+          # and nothing registers. The platform runs it: same verified GitHub OIDC claims as every keyless
+          # step, so the app repo holds no Cloudflare token for platform D1.
+          #   explain=true  a statement that does not compile, or a database that cannot be reached, fails the deploy.
+          #   explain=auto  the same findings are reported as warnings and block nothing (existing deploys are unchanged).
+          problem() { if [ "$EXPLAIN" = "true" ]; then echo "::error::$1"; exit 1; else echo "::warning::$1"; exit 0; fi; }
+          OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.proappstore.online" | jq -r '.value')
+          if [ -z "$OIDC" ] || [ "$OIDC" = "null" ]; then problem "EXPLAIN gate: could not obtain OIDC token"; fi
+          CODE=$(curl -sS -o "$RUNNER_TEMP/explain-resp.json" -w '%{http_code}' -X POST \
+            "https://api.proappstore.online/v1/apps/${{ github.event.repository.name }}/tools/explain/oidc" \
+            -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" \
+            --data-binary @mcp.json) || CODE=000
+          case "$CODE" in
+            200) echo "EXPLAIN gate: $(jq -r '.checked' "$RUNNER_TEMP/explain-resp.json") statement(s) compile against the live database" ;;
+            422)
+              jq -r '.failures[]? | "tool \"" + .tool + "\" statement " + (.statement|tostring) + ": " + .error' "$RUNNER_TEMP/explain-resp.json" | while IFS= read -r L; do
+                if [ "$EXPLAIN" = "true" ]; then echo "::error::EXPLAIN gate: $L"; else echo "::warning::EXPLAIN gate: $L"; fi
+              done
+              problem "EXPLAIN gate: $(jq -r '.error' "$RUNNER_TEMP/explain-resp.json")" ;;
+            *) problem "EXPLAIN gate unavailable (HTTP $CODE): $(jq -c '.error // .' "$RUNNER_TEMP/explain-resp.json" 2>/dev/null)" ;;
+          esac
 
       - name: Register app tools (mcp.json -> platform, keyless)
         if: hashFiles('mcp.json') != '' && github.event.repository.name != 'template-app'

@@ -13,6 +13,49 @@ export function toolStatements(tool: ToolManifest): string[] {
   return [tool.sql ?? ''];
 }
 
+/** Every compilable statement of a tool set, id'd back to its tool and bound as the executor binds it (#575). */
+function compilableStatements(tools: ToolManifest[]): { id: string; tool: string; sql: string; paramCount: number }[] {
+  const statements: { id: string; tool: string; sql: string; paramCount: number }[] = [];
+  for (const tool of tools) {
+    toolStatements(tool).forEach((raw, i) => {
+      const { sql, slots } = numberPlaceholders(raw);
+      statements.push({ id: `${tool.name}#${i}`, tool: tool.name, sql, paramCount: slots.length });
+    });
+  }
+  return statements;
+}
+
+type ValidateResult = { id: string; ok: boolean; error?: string };
+
+/**
+ * Internal call: straight to the worker's workers.dev host (#153), not the public
+ * data-* proxy hop. A missing DATA_WORKER_HOST throws a 503 here on purpose —
+ * silently skipping validation would hide a platform misconfig. Resolves null when
+ * the data worker could not be reached or refused, so each caller picks its policy.
+ */
+async function validateAgainstLiveSchema(
+  env: Env,
+  appId: string,
+  statements: { id: string; sql: string; paramCount: number }[],
+): Promise<ValidateResult[] | null> {
+  const validateUrl = dataWorkerUrl(env, appId, '/validate');
+  try {
+    const res = await fetch(validateUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(env.INTERNAL_TOKEN ? { 'X-Internal-Token': env.INTERNAL_TOKEN } : {}),
+      },
+      body: JSON.stringify({ statements: statements.map(({ id, sql, paramCount }) => ({ id, sql, paramCount })) }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as { results?: ValidateResult[] };
+    return data.results ?? [];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Schema coherence (#33 Phase 2): compile every action's SQL against the app's
  * LIVE schema (data worker `/validate` → `EXPLAIN`, no execution) so an action
@@ -31,38 +74,10 @@ export async function checkSchemaCoherence(
   appId: string,
   tools: ToolManifest[],
 ): Promise<string[]> {
-  // Flatten to individually-compilable statements, id'd back to their tool.
-  const statements: { id: string; tool: string; sql: string; paramCount: number }[] = [];
-  for (const tool of tools) {
-    const raws = toolStatements(tool);
-    raws.forEach((raw, i) => {
-      // Bound exactly as the executor binds it (#575), so validation sees the statement D1 will run.
-      const { sql, slots } = numberPlaceholders(raw);
-      statements.push({ id: `${tool.name}#${i}`, tool: tool.name, sql, paramCount: slots.length });
-    });
-  }
+  const statements = compilableStatements(tools);
   if (statements.length === 0) return [];
-
-  // Internal call: straight to the worker's workers.dev host (#153), not the
-  // public data-* proxy hop. A missing DATA_WORKER_HOST throws a 503 here on
-  // purpose — silently skipping validation would hide a platform misconfig.
-  const validateUrl = dataWorkerUrl(env, appId, '/validate');
-  let results: { id: string; ok: boolean; error?: string }[];
-  try {
-    const res = await fetch(validateUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(env.INTERNAL_TOKEN ? { 'X-Internal-Token': env.INTERNAL_TOKEN } : {}),
-      },
-      body: JSON.stringify({ statements: statements.map(({ id, sql, paramCount }) => ({ id, sql, paramCount })) }),
-    });
-    if (!res.ok) return []; // couldn't validate — skip silently, don't block
-    const data = await res.json() as { results?: typeof results };
-    results = data.results ?? [];
-  } catch {
-    return []; // unreachable — skip silently
-  }
+  const results = await validateAgainstLiveSchema(env, appId, statements);
+  if (!results) return []; // couldn't validate — skip silently, don't block
 
   const toolById = new Map(statements.map((s) => [s.id, s.tool]));
   const errors: string[] = [];
@@ -78,6 +93,34 @@ export async function checkSchemaCoherence(
     }
   }
   return errors;
+}
+
+interface ExplainReport {
+  /** Statements compiled. */
+  checked: number;
+  /** Every statement that did NOT compile, whatever the reason (not only a missing column). */
+  failures: { tool: string; statement: number; error: string }[];
+  /** True when the data worker could not be reached: nothing was proven either way. */
+  unavailable: boolean;
+}
+
+/**
+ * #707: the strict EXPLAIN gate. Compile EVERY statement of a tool set against the
+ * app's live D1 and report each that fails — unlike {@link checkSchemaCoherence},
+ * which blocks only a missing column/table, because a SQLite/D1 update can stop
+ * valid SQL compiling with no app change. Executes nothing and registers nothing.
+ */
+export async function explainToolSet(env: Env, appId: string, tools: ToolManifest[]): Promise<ExplainReport> {
+  const statements = compilableStatements(tools).filter((s) => s.sql.trim() !== '');
+  if (statements.length === 0) return { checked: 0, failures: [], unavailable: false };
+  const results = await validateAgainstLiveSchema(env, appId, statements);
+  if (!results) return { checked: 0, failures: [], unavailable: true };
+  const byId = new Map(statements.map((s) => [s.id, s.tool]));
+  const failures = results.filter((r) => !r.ok).map((r) => {
+    const [, index = '0'] = /#(\d+)$/.exec(r.id) ?? [];
+    return { tool: byId.get(r.id) ?? r.id, statement: Number(index) + 1, error: String(r.error ?? 'did not compile').slice(0, 300) };
+  });
+  return { checked: statements.length, failures, unavailable: false };
 }
 
 /**

@@ -7,6 +7,8 @@ import { verifyGithubOidc, type OidcClaims } from '../lib/github-oidc.js';
 import { HttpError, requireAdmin, requireAppOwner } from '../lib/auth.js';
 import { dataWorkerUrl } from '../lib/data-worker-url.js';
 import { replaceAppTools } from './tools.js';
+import { explainToolSet } from '../lib/manifest/tool-set.js';
+import type { ToolManifest } from '../lib/action-sql.js';
 import { siteManifestFrom, type SiteManifest } from '../lib/manifest/site.js';
 import { isAppRepository } from '../lib/app-deploy-oidc.js';
 import { ensureMirrorTable } from '../lib/entitlement-mirror.js';
@@ -180,6 +182,34 @@ deployRoutes.put('/apps/:appId/tools/oidc', async (c) => {
   const { status, payload } = await replaceAppTools(c.env.DB, appId, body?.tools ?? [], c.env, siteManifestFrom(body));
   return c.json(payload, status as 200 | 400 | 422);
 });
+
+/**
+ * Keyless EXPLAIN gate (#707). The deploy workflow sends the repo's mcp.json and the
+ * platform compiles EVERY statement against the app's live D1 (`EXPLAIN`, executes
+ * nothing, registers nothing) — the check an app repo used to run with a Cloudflare
+ * token for platform D1. Same trust model as tools/oidc: the VERIFIED repository
+ * claim must be this org's repo named exactly the app id, from main. 200 = every
+ * statement compiles; 422 = at least one does not (all are listed); 503 = the
+ * data worker could not be reached, so nothing is proven either way.
+ */
+deployRoutes.post('/apps/:appId/tools/explain/oidc', wrap(async (c) => {
+  const appId = c.req.param('appId')!;
+  if (!/^[a-z][a-z0-9-]*$/.test(appId) || appId.length > 58) return c.json({ error: 'invalid app id' }, 400);
+  const oidc = await authorizeDeployOidc(c, appId);
+  if ('refusal' in oidc) return oidc.refusal;
+
+  const body = await c.req.json<{ tools?: unknown }>().catch(() => null);
+  const tools = body?.tools ?? [];
+  if (!Array.isArray(tools) || tools.some((t) => t === null || typeof t !== 'object' || typeof (t as { name?: unknown }).name !== 'string')) {
+    return c.json({ error: 'tools must be an array of tool manifests' }, 400);
+  }
+  const report = await explainToolSet(c.env, appId, tools as ToolManifest[]);
+  if (report.unavailable) return c.json({ ok: false, error: 'could not reach the app database to compile the actions', ...report }, 503);
+  if (report.failures.length > 0) {
+    return c.json({ ok: false, error: `${report.failures.length} action statement(s) do not compile against the live database`, ...report }, 422);
+  }
+  return c.json({ ok: true, ...report });
+}));
 
 /**
  * Deploy-time D1 migrations (Phase 1 of #32). The deploy workflow POSTs the repo's

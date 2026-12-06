@@ -917,3 +917,113 @@ describe('PUT /apps/:appId/tools/oidc — page_meta is registered with the tools
     expect(((await res.json()) as { error: string }).error).toContain('operator_view.resources[0]: action "missing" is not a tool in this manifest');
   });
 });
+
+// #707: the keyless EXPLAIN gate. Synthetic manifests and a stubbed data worker only: no live D1, no credential.
+describe('POST /apps/:appId/tools/explain/oidc (#707)', () => {
+  const EXPLAIN_ENV = { DB: mockDB, DATA_WORKER_HOST: 'acct.workers.dev', INTERNAL_TOKEN: 'internal-secret' } as never;
+  const tools = [
+    { name: 'list_items', description: 'x', operation: 'query', requires_auth: true, sql: 'SELECT id FROM items WHERE owner_id = :__user_id' },
+    { name: 'add_item', description: 'x', operation: 'batch', requires_auth: true,
+      statements: ['INSERT INTO items (id, owner_id) VALUES (:id, :__user_id)', 'UPDATE items SET gone = 1 WHERE owner_id = :__user_id'] },
+  ];
+  let validateBodies: { statements: { id: string; sql: string; paramCount: number }[] }[];
+  let validateAnswer: (id: string) => { ok: boolean; error?: string };
+  let dataWorkerDown: boolean;
+
+  beforeEach(async () => {
+    _resetJwksCache();
+    await makeKey();
+    validateBodies = [];
+    validateAnswer = () => ({ ok: true });
+    dataWorkerDown = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/.well-known/jwks')) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+      if (url.includes('/validate')) {
+        if (dataWorkerDown) throw new Error('connect ECONNREFUSED');
+        const body = JSON.parse(init!.body as string) as (typeof validateBodies)[number];
+        validateBodies.push(body);
+        return Response.json({ results: body.statements.map((s) => ({ id: s.id, ...validateAnswer(s.id) })) });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const explain = async (body: unknown, token?: string, appId = 'aiuniversity') =>
+    deployRoutes.request(`/apps/${appId}/tools/explain/oidc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    }, EXPLAIN_ENV);
+
+  it('compiles every statement of every action, batch members included, and registers nothing', async () => {
+    const res = await explain({ tools }, await signToken());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, checked: 3, failures: [], unavailable: false });
+    expect(validateBodies).toHaveLength(1);
+    expect(validateBodies[0]!.statements.map((s) => s.id)).toEqual(['list_items#0', 'add_item#0', 'add_item#1']);
+    // The statement D1 will run: placeholders numbered, a bind count per statement.
+    expect(validateBodies[0]!.statements[0]!.paramCount).toBeGreaterThan(0);
+  });
+
+  it('422 names every statement that does not compile, not only a missing column', async () => {
+    validateAnswer = (id) => id === 'add_item#1' ? { ok: false, error: 'no such column: gone' }
+      : id === 'list_items#0' ? { ok: false, error: 'near "FROMM": syntax error' } : { ok: true };
+    const res = await explain({ tools }, await signToken());
+    expect(res.status).toBe(422);
+    const body = await res.json() as { ok: boolean; failures: { tool: string; statement: number; error: string }[] };
+    expect(body.ok).toBe(false);
+    expect(body.failures).toEqual([
+      { tool: 'list_items', statement: 1, error: 'near "FROMM": syntax error' },
+      { tool: 'add_item', statement: 2, error: 'no such column: gone' },
+    ]);
+  });
+
+  it('503, never a pass, when the data worker cannot be reached', async () => {
+    dataWorkerDown = true;
+    const res = await explain({ tools }, await signToken());
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ ok: false, unavailable: true });
+  });
+
+  it('an app with no SQL actions passes without calling the data worker', async () => {
+    const res = await explain({ tools: [{ name: 'hook', operation: 'worker' }] }, await signToken());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, checked: 0 });
+    expect(validateBodies).toHaveLength(0);
+  });
+
+  it('400 on a malformed manifest', async () => {
+    expect((await explain({ tools: 'nope' }, await signToken())).status).toBe(400);
+    expect((await explain({ tools: [null] }, await signToken())).status).toBe(400);
+    expect(validateBodies).toHaveLength(0);
+  });
+
+  describe('authorization is the deploy boundary: nothing is compiled for a caller that fails it', () => {
+    it('401 without a token or with an unverifiable one', async () => {
+      expect((await explain({ tools })).status).toBe(401);
+      expect((await explain({ tools }, 'not.a.jwt')).status).toBe(401);
+    });
+    it('403 for another repository, another owner, or a branch other than main', async () => {
+      for (const token of [
+        await signToken('proappstore-online/other-app'),
+        await signToken('attacker/aiuniversity'),
+        await signToken('proappstore-online/aiuniversity', 'refs/heads/dev'),
+      ]) expect((await explain({ tools }, token)).status).toBe(403);
+    });
+    it('400 on an invalid app id', async () => {
+      expect((await explain({ tools }, await signToken(), 'Bad_ID')).status).toBe(400);
+    });
+    it('only the transferred chess repo, pinned by id, may check chess-academy', async () => {
+      const repo = 'ChessClubs-online/chess-clubs';
+      const identity = { repository_id: '1261947598', repository_owner_id: '342714948' };
+      expect((await explain({ tools }, await signToken(repo, 'refs/heads/main', identity), 'chess-academy')).status).toBe(200);
+      expect((await explain({ tools }, await signToken(repo, 'refs/heads/main', { ...identity, repository_id: '1' }), 'chess-academy')).status).toBe(403);
+    });
+    it('a refused caller never reaches the data worker', async () => {
+      await explain({ tools }, await signToken('proappstore-online/other-app'));
+      expect(validateBodies).toHaveLength(0);
+    });
+  });
+});

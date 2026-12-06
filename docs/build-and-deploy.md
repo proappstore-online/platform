@@ -148,6 +148,24 @@ jobs:
   | `marketing` | `auto` (when `marketing/package.json` exists), `true`, `false` | `auto` |
   | `source-maps` | `auto` (upload hidden maps when the build emits them), `false`; maps are always stripped from the public build | `auto` |
   | `node-version` | Node.js major | `22` |
+  | `explain` | `auto` (when `mcp.json` exists: compile every statement against the app's live D1 before tool registration, **report-only**), `true` (a statement that does not compile, or an unreachable database, **fails the deploy**), `false` | `auto` |
+  | `verify-build-sha` | `false`; `auto`/`true` (this commit's id, or its first 7 characters standing alone, must appear in a text file of the build output); or the path of the app's own script, run with `PAS_BUILD_SHA`, `PAS_DIST_DIR` and `VITE_BUILD_SHA` set, whose nonzero exit fails the deploy | `false` |
+
+  **EXPLAIN gate and release stamp (#707).** Both replace what an app repo used to
+  run with its own credentials (chess-clubs #215, #252, #253):
+  - `explain` calls `POST /v1/apps/<app>/tools/explain/oidc` with `mcp.json`. The
+    platform authorizes it exactly as it does `tools/oidc` (the verified GitHub OIDC
+    `repository` claim must be that app's repo, from `main`), compiles every statement
+    with `EXPLAIN` against the app's live D1 and registers nothing. The app holds no
+    Cloudflare token. It answers 200 (all compile), 422 (lists each statement that does
+    not) or 503 (database unreachable). Unlike registration's coherence check, which
+    blocks only a missing table or column, this reports every statement that fails to
+    compile, because a SQLite/D1 update can stop valid SQL compiling with no app change.
+  - `verify-build-sha` runs before anything is uploaded. `Build` sets `VITE_BUILD_SHA`
+    to the commit, for the app to embed.
+  - Not yet done: a scheduled variant (a platform cron over registered apps) so the
+    nightly job needs no token either, and moving `chess-academy` to the thin caller.
+    Both need `app-deploy-v1` to be released first.
 
   `workflow_call` has no choice type, so the pipeline's first step refuses an
   unknown value. An extra check (lint, tests) is its own job, with

@@ -1237,7 +1237,7 @@ describe("reusable deploy pipeline (#427)", () => {
     [{ E2E: "auto", MARKETING: "maybe", SOURCE_MAPS: "auto" }, false],
     [{ E2E: "auto", MARKETING: "auto", SOURCE_MAPS: "true" }, false],
   ])("input check %j passes: %s", (env, ok) => {
-    const r = spawnSync("bash", ["-e", "-c", script(pipeline(), "Check inputs")], { env: { ...process.env, ...env } });
+    const r = spawnSync("bash", ["-e", "-c", script(pipeline(), "Check inputs")], { env: { ...process.env, EXPLAIN: "auto", VERIFY_BUILD_SHA: "false", ...env } });
     expect(r.status === 0, String(r.stdout)).toBe(ok);
   });
 
@@ -1265,5 +1265,184 @@ describe("reusable deploy pipeline (#427)", () => {
     expect(y).toContain("https://api.proappstore.online/v1/apps/${{ github.event.repository.name }}/worker/oidc");
     // The templates never deploy: the skip lives in the pipeline, so a template's caller is inert.
     expect(y.match(/if: github\.event\.repository\.name != 'template-app' && github\.event\.repository\.name != 'template-marketplace'/g)).toHaveLength(2);
+  });
+});
+
+/**
+ * #707: keyless EXPLAIN gate and release-stamp verification in the reusable pipeline. The step scripts
+ * run here as Actions would, in a scratch directory, against synthetic builds and a stubbed curl.
+ */
+describe("app-deploy: EXPLAIN gate and release-stamp verification (#707)", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const roots: string[] = [];
+  afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+
+  function stepScript(name: string): string {
+    const y = pipeline();
+    const at = y.indexOf(`- name: ${name}`);
+    expect(at, name).toBeGreaterThan(0);
+    const body = y.slice(y.indexOf("run: |", at) + "run: |".length, y.indexOf("\n      - ", at + 1));
+    return body.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n")
+      .replaceAll("${{ github.event.repository.name }}", "demo");
+  }
+  const stepText = (name: string, next: string) => { const y = pipeline(); return y.slice(y.indexOf(`- name: ${name}`), y.indexOf(`- name: ${next}`)); };
+
+  function scratch(files: Record<string, string>): { root: string; dist: string; temp: string; bin: string } {
+    const root = mkdtempSync(join(tmpdir(), "stamp-"));
+    roots.push(root);
+    const dist = join(root, "dist");
+    const temp = join(root, "tmp");
+    const bin = join(root, "bin");
+    mkdirSync(temp, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    mkdirSync(dist, { recursive: true });
+    return { root, dist, temp, bin };
+  }
+  const run = (script: string, cwd: string, env: Record<string, string>) =>
+    spawnSync("bash", ["-c", script], { cwd, env: { ...process.env, ...env }, encoding: "utf8" });
+
+  describe("release stamp", () => {
+    const verify = (s: ReturnType<typeof scratch>, mode: string) =>
+      run(stepScript("Verify the release stamp (this commit is in the build)"), s.root, { VERIFY: mode, PAS_BUILD_SHA: SHA, PAS_DIST_DIR: s.dist });
+
+    it("passes when the full commit id is in the build output", () => {
+      const s = scratch({ "dist/index.html": "<html></html>", "dist/assets/app.js": `window.__BUILD__="${SHA}"` });
+      const r = verify(s, "auto");
+      expect(r.status, r.stderr + r.stdout).toBe(0);
+      expect(r.stdout).toContain("Release stamp verified: commit 0123456");
+    });
+
+    it("passes on the 7-character short id standing alone, as `git rev-parse --short` stamps it", () => {
+      const s = scratch({ "dist/index.html": '<meta name="build" content="0123456">' });
+      expect(verify(s, "true").status).toBe(0);
+    });
+
+    it("refuses a build with no stamp, a different commit, or a short id inside a longer hex run", () => {
+      for (const files of [
+        { "dist/index.html": "<html>no stamp</html>" },
+        { "dist/index.html": "build fedcba9876543210fedcba9876543210fedcba98" },
+        { "dist/index.html": "x deadbeef0123456abc y" },
+      ]) {
+        const r = verify(scratch(files), "auto");
+        expect(r.status, r.stdout).toBe(1);
+        expect(r.stdout).toContain("the build output carries no stamp of commit " + SHA);
+      }
+    });
+
+    it("does not count a source map or a binary as the stamp", () => {
+      const s = scratch({ "dist/index.html": "<html></html>", "dist/app.js.map": SHA, "dist/logo.png": SHA });
+      expect(verify(s, "auto").status).toBe(1);
+    });
+
+    it("runs the app's own script with the stamp in its environment, and fails the deploy when it refuses", () => {
+      const s = scratch({
+        "dist/index.html": "<html></html>",
+        "web/scripts/verify-build-sha.mjs": "if (process.env.VITE_BUILD_SHA !== process.env.PAS_BUILD_SHA) process.exit(3); if (process.env.PAS_BUILD_SHA.startsWith('0123')) process.exit(0); process.exit(1);",
+        "web/scripts/refuse.mjs": "process.exit(1);",
+      });
+      const ok = verify(s, "web/scripts/verify-build-sha.mjs");
+      expect(ok.status, ok.stderr + ok.stdout).toBe(0);
+      expect(ok.stdout).toContain("Release stamp verified by web/scripts/verify-build-sha.mjs");
+      const bad = verify(s, "web/scripts/refuse.mjs");
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain("refused the build");
+      expect(verify(s, "web/scripts/missing.mjs").status).toBe(1);
+    });
+
+    it("is opt-in, runs before anything is uploaded, and the build embeds the stamp", () => {
+      const y = pipeline();
+      expect(y).toContain("verify-build-sha:");
+      expect(stepText("Verify the release stamp (this commit is in the build)", "Code-health scan (VCQA, report-only)")).toContain("if: inputs.verify-build-sha != 'false'");
+      expect(y.indexOf("- name: Verify the release stamp")).toBeGreaterThan(y.indexOf("- name: Locate build output"));
+      expect(y.indexOf("- name: Verify the release stamp")).toBeLessThan(y.indexOf("- name: Upload to R2"));
+      expect(y.indexOf("- name: Verify the release stamp")).toBeLessThan(y.indexOf("- name: Mint deploy credentials"));
+      expect(y).toMatch(/Build\n\s+env:[\s\S]*?VITE_BUILD_SHA: \$\{\{ github\.sha \}\}/);
+    });
+  });
+
+  describe("input validation", () => {
+    const check = (env: Record<string, string>) =>
+      run(stepScript("Check inputs"), tmpdir(), { E2E: "auto", MARKETING: "auto", SOURCE_MAPS: "auto", EXPLAIN: "auto", VERIFY_BUILD_SHA: "false", ...env });
+    it("accepts the documented values", () => {
+      const accepted: Record<string, string>[] = [{}, { EXPLAIN: "true" }, { EXPLAIN: "false" }, { VERIFY_BUILD_SHA: "auto" }, { VERIFY_BUILD_SHA: "web/scripts/verify-build-sha.mjs" }];
+      for (const env of accepted) {
+        const r = check(env);
+        expect(r.status, JSON.stringify(env) + r.stdout).toBe(0);
+      }
+    });
+    it("refuses an unknown explain value, an empty stamp mode, and a script path outside the repository", () => {
+      const refused: Record<string, string>[] = [{ EXPLAIN: "maybe" }, { VERIFY_BUILD_SHA: "" }, { VERIFY_BUILD_SHA: "/etc/passwd" }, { VERIFY_BUILD_SHA: "../x.mjs" }, { VERIFY_BUILD_SHA: "a b.mjs" }];
+      for (const env of refused) {
+        expect(check(env).status, JSON.stringify(env)).toBe(1);
+      }
+    });
+  });
+
+  describe("EXPLAIN gate", () => {
+    /** A curl that answers the OIDC token request, then the platform call with FAKE_CODE and FAKE_BODY, and logs every call. */
+    function stubbed(mcp = '{"tools":[]}') {
+      const s = scratch({ "mcp.json": mcp });
+      writeFileSync(join(s.bin, "curl"), [
+        "#!/bin/bash",
+        'echo "$*" >> "$CURL_LOG"',
+        'out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done',
+        'if [ -n "$out" ]; then printf "%s" "$FAKE_BODY" > "$out"; printf "%s" "$FAKE_CODE"; else printf \'{"value":"synthetic-oidc"}\'; fi',
+      ].join("\n"));
+      chmodSync(join(s.bin, "curl"), 0o755);
+      return s;
+    }
+    const gate = (s: ReturnType<typeof scratch>, explain: string, code: string, body: unknown) =>
+      run(stepScript("Compile every action against the live database (EXPLAIN gate, keyless)"), s.root, {
+        EXPLAIN: explain, RUNNER_TEMP: s.temp, CURL_LOG: join(s.temp, "curl.log"), FAKE_CODE: code, FAKE_BODY: JSON.stringify(body),
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://actions.invalid/token?x=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "synthetic",
+        PATH: `${s.bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
+      });
+    const FAILING = { ok: false, error: "1 action statement(s) do not compile against the live database", checked: 3,
+      failures: [{ tool: "add_item", statement: 2, error: "no such column: gone" }] };
+
+    it("passes when every statement compiles, sending mcp.json to the platform's explain route with the OIDC token", () => {
+      const s = stubbed();
+      const r = gate(s, "true", "200", { ok: true, checked: 3, failures: [], unavailable: false });
+      expect(r.status, r.stderr + r.stdout).toBe(0);
+      expect(r.stdout).toContain("3 statement(s) compile against the live database");
+      const log = readFileSync(join(s.temp, "curl.log"), "utf8");
+      expect(log).toContain("https://api.proappstore.online/v1/apps/demo/tools/explain/oidc");
+      expect(log).toContain("Authorization: Bearer synthetic-oidc");
+      expect(log).toContain("--data-binary @mcp.json");
+    });
+
+    it("explain=true: a statement that does not compile fails the deploy, naming the tool and the error", () => {
+      const r = gate(stubbed(), "true", "422", FAILING);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('::error::EXPLAIN gate: tool "add_item" statement 2: no such column: gone');
+    });
+
+    it("explain=true: an unreachable database or a refusal fails closed", () => {
+      for (const code of ["503", "403", "000"]) expect(gate(stubbed(), "true", code, { error: "x" }).status, code).toBe(1);
+    });
+
+    it("explain=auto: the same findings are warnings and the deploy goes on", () => {
+      for (const [code, body] of [["422", FAILING], ["503", { error: "unreachable" }], ["403", { error: "refused" }]] as const) {
+        const r = gate(stubbed(), "auto", code, body);
+        expect(r.status, code + r.stdout).toBe(0);
+        expect(r.stdout).toContain("::warning::EXPLAIN gate");
+        expect(r.stdout).not.toContain("::error::");
+      }
+    });
+
+    it("sits before tool registration, is skippable, and holds no platform credential", () => {
+      const y = pipeline();
+      expect(y.indexOf("- name: Compile every action against the live database")).toBeGreaterThan(0);
+      expect(y.indexOf("- name: Compile every action against the live database")).toBeLessThan(y.indexOf("- name: Register app tools"));
+      const step = stepText("Compile every action against the live database (EXPLAIN gate, keyless)", "Register app tools (mcp.json -> platform, keyless)");
+      expect(step).toContain("inputs.explain != 'false'");
+      expect(step).toContain("hashFiles('mcp.json') != ''");
+      expect(step).toContain("audience=https://api.proappstore.online");
+      expect(step).not.toMatch(/secrets\.|CF_D1_EXPLAIN_TOKEN|CF_ACCOUNT_ID|CLOUDFLARE_API_TOKEN/);
+    });
   });
 });
