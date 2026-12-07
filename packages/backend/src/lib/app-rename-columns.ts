@@ -36,6 +36,7 @@ export const APP_ID_COLUMNS: readonly AppIdColumn[] = [
   { table: 'agent_projects', column: 'slug', kind: 'id' },
   { table: 'app_access_grants', column: 'app_id', kind: 'id' },
   { table: 'app_action_audit', column: 'app_id', kind: 'id' },
+  { table: 'app_agent_guide', column: 'app_id', kind: 'id' },
   { table: 'app_alerts', column: 'app_id', kind: 'id' },
   { table: 'app_analytics', column: 'app_id', kind: 'id' },
   { table: 'app_billing_events', column: 'app_id', kind: 'id' },

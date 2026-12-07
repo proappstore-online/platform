@@ -47,3 +47,7 @@ export function installToolMetadata(server: McpServer): void {
     return original(...args, handler);
   }) as McpServer["tool"];
 }
+
+/** The fixed read-only tool an app-scoped session carries when the app ships instructions or prompts (#720). */
+export const APP_GUIDE_TOOL = "get_app_instructions";
+export const APP_GUIDE_TOOL_ANNOTATIONS: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };

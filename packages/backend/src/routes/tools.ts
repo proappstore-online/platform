@@ -35,6 +35,7 @@ import { googleContractHash } from '../lib/google-calendar-policy.js';
 import { validateRooms } from '../lib/manifest/rooms.js';
 import { validateEmbed } from '../lib/manifest/embed.js';
 import { validateIsolation } from '../lib/manifest/isolation.js';
+import { validateAgentGuide } from '../lib/manifest/agent-guide.js';
 import { validateBilling, type BillingManifest } from '../lib/manifest/billing.js';
 import { syncBillingProducts } from '../lib/billing-sync.js';
 import { Stripe } from '../lib/stripe.js';
@@ -261,6 +262,8 @@ export async function replaceAppTools(
   if ('error' in isolationResult) return { status: 400, payload: { error: isolationResult.error } };
   const billingResult = validateBilling(site.billing, tools as ToolManifest[]);
   if ('error' in billingResult) return { status: 400, payload: { error: billingResult.error } };
+  const guideResult = validateAgentGuide(site.instructions, site.prompts);
+  if ('error' in guideResult) return { status: 400, payload: { error: guideResult.error } };
   // `to: "worker"` needs app workers turned on for this app — the flag, not a
   // finished deploy, so registration never depends on the worker step's order.
   if (hooksResult.hooks.some((h) => h.to === 'worker')) {
@@ -342,6 +345,11 @@ export async function replaceAppTools(
     db.prepare('DELETE FROM app_isolation WHERE app_id = ?').bind(appId),
     ...(isolationResult.isolation
       ? [db.prepare('INSERT INTO app_isolation (app_id, mode, created_at) VALUES (?, ?, ?)').bind(appId, isolationResult.isolation, now)]
+      : []),
+    // And the assistant guide (#720): a manifest that no longer declares it serves none.
+    db.prepare('DELETE FROM app_agent_guide WHERE app_id = ?').bind(appId),
+    ...(guideResult.guide
+      ? [db.prepare('INSERT INTO app_agent_guide (app_id, instructions, prompts, created_at) VALUES (?, ?, ?, ?)').bind(appId, guideResult.guide.instructions, JSON.stringify(guideResult.guide.prompts), now)]
       : []),
     ...billingStatements(db, appId, billingResult.billing, now),
     // And the worker section (#254): a manifest without it leaves the worker no secrets.
@@ -462,6 +470,7 @@ export async function replaceAppTools(
         : null,
       visibility: visibilityResult.visibility ?? PUBLIC_VISIBILITY,
       worker: workerResult.worker,
+      agent_guide: guideResult.guide ? { instructions: guideResult.guide.instructions !== null, prompts: guideResult.guide.prompts.map((p) => p.name) } : null,
       user_secrets: userSecretsResult.userSecrets.map((d) => d.name),
       roles: rolesResult.roles?.map((r) => r.id) ?? null,
       storage: storageResult.storage,
@@ -611,6 +620,28 @@ toolsRoutes.get('/apps/:appId/tools', async (c) => {
   const etag = etagOf(first);
   if (etag) c.header('ETag', etag);
   return c.json({ tools });
+});
+
+// ── GET /v1/apps/:appId/agent-guide — the app's MCP instructions and prompts (#720) ──
+//
+// Read by the MCP worker on /mcp/apps/<id>. The text is the app's own, written to be read by an
+// assistant, so it is public like the tool list; a private app (#259) shows it to the same callers
+// the tool list is shown to. `{ instructions: null, prompts: [] }` when the app declares none.
+toolsRoutes.get('/apps/:appId/agent-guide', async (c) => {
+  const appId = c.req.param('appId')!;
+  const row = await c.env.DB.prepare(
+    `SELECT g.instructions, g.prompts, v.mode AS visibility_mode, v.roles AS visibility_roles
+       FROM (SELECT 1) LEFT JOIN app_agent_guide g ON g.app_id = ?1 LEFT JOIN app_visibility v ON v.app_id = ?1`,
+  ).bind(appId).first<{ instructions: string | null; prompts: string | null; visibility_mode: string | null; visibility_roles: string | null }>();
+  const visibility = visibilityFromRow(row?.visibility_mode ?? null, row?.visibility_roles ?? null);
+  if (visibility.mode === 'private') {
+    const caller = c.req.header('Authorization') ? await requireUser(c) : null;
+    await requireVisible(c.env, appId, visibility, caller);
+    c.header('Cache-Control', 'private, no-store');
+  }
+  let prompts: unknown[] = [];
+  try { prompts = row?.prompts ? JSON.parse(row.prompts) : []; } catch { /* corrupted row: serve none */ }
+  return c.json({ instructions: row?.instructions ?? null, prompts });
 });
 
 /**

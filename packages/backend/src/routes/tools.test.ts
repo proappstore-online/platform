@@ -1413,7 +1413,8 @@ describe('POST /v1/apps/:appId/tools/internal — service-to-service (Agent Team
     // Two more than before (#507): the products deactivate and the authorize action clears, even when the app never sold anything.
     // One more (#587): the declared user-secret names clear. And one more (#695): the declared roles clear.
     // And one more (#696): the review roles are handed back to PUT storage-config.
-    expect(db.batch.mock.calls[0]![0]).toHaveLength(20);
+    // And one more (#720): the assistant guide (instructions + prompts) clears.
+    expect(db.batch.mock.calls[0]![0]).toHaveLength(21);
     expect(db.batch.mock.calls[0]![0][1]!.bind).toHaveBeenCalledWith('test-app');
 
     const missing = await internalPost({}, { 'X-Internal-Token': 'secret' });
@@ -2362,5 +2363,72 @@ describe('PUT /v1/apps/:appId/tools — isolation (#452)', () => {
     expect(res.status).toBe(400);
     expect(body.error).toContain('isolation must be "cross-origin" or "cross-origin-strict"');
     expect(db.batch).not.toHaveBeenCalled();
+  });
+});
+
+describe('PUT /v1/apps/:appId/tools — instructions and prompts (#720)', () => {
+  const put = (body: Record<string, unknown>) => {
+    const db = mockD1();
+    db.prepare.mockReset();
+    db.prepare.mockReturnValueOnce(mockStmt({ first: { creator_id: 'gh:1' } })).mockImplementation(() => mockStmt());
+    return app.request(
+      '/v1/apps/test-app/tools',
+      { method: 'PUT', headers: { Authorization: `Bearer ${TOK}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ tools: [validTool], ...body }) },
+      makeEnv({}, db),
+    ).then(async (res) => ({ res, db, body: (await res.json()) as { error?: string; agent_guide?: unknown } }));
+  };
+  const sqls = (db: ReturnType<typeof mockD1>) => (db.prepare as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0] as string);
+  const prompt = { name: 'weekly_review', description: 'Review the week', body: 'Review {{week}}.', arguments: [{ name: 'week', required: true }] };
+
+  it('stores the guide in the same batch as the tools, replacing any previous one', async () => {
+    const { res, db, body } = await put({ instructions: '# Operate\nCall list_items first.', prompts: [prompt] });
+    expect(res.status, body.error).toBe(200);
+    expect(body.agent_guide).toEqual({ instructions: true, prompts: ['weekly_review'] });
+    const all = sqls(db);
+    const del = all.indexOf('DELETE FROM app_agent_guide WHERE app_id = ?');
+    expect(del).toBeGreaterThan(-1);
+    expect(all.findIndex((s) => s.startsWith('INSERT INTO app_agent_guide'))).toBeGreaterThan(del);
+    expect(db.batch).toHaveBeenCalledOnce();
+  });
+
+  it('a manifest without them clears the guide', async () => {
+    const { res, db, body } = await put({});
+    expect(res.status).toBe(200);
+    expect(body.agent_guide).toBeNull();
+    expect(sqls(db)).toContain('DELETE FROM app_agent_guide WHERE app_id = ?');
+    expect(sqls(db).some((s) => s.startsWith('INSERT INTO app_agent_guide'))).toBe(false);
+  });
+
+  it.each([
+    ['oversized instructions', { instructions: 'x'.repeat(16 * 1024 + 1) }, 'instructions is'],
+    ['a bad prompt name', { prompts: [{ ...prompt, name: 'Bad Name' }] }, 'name must match'],
+    ['an undeclared placeholder', { prompts: [{ name: 'p', description: 'd', body: '{{x}}' }] }, 'no argument of that name'],
+  ])('rejects %s with 400 and writes nothing', async (_label, extra, message) => {
+    const { res, db, body } = await put(extra);
+    expect(res.status).toBe(400);
+    expect(body.error).toContain(message);
+    expect(db.batch).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /v1/apps/:appId/agent-guide (#720)', () => {
+  it('returns the stored instructions and prompts', async () => {
+    const prompts = [{ name: 'p', description: 'd', body: 'b' }];
+    const db = mockD1(mockStmt({ first: { instructions: '# Hi', prompts: JSON.stringify(prompts), visibility_mode: null, visibility_roles: null } }));
+    const res = await app.request('/v1/apps/test-app/agent-guide', {}, makeEnv({}, db));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ instructions: '# Hi', prompts });
+  });
+
+  it('returns an empty guide for an app that declares none', async () => {
+    const db = mockD1(mockStmt({ first: { instructions: null, prompts: null, visibility_mode: null, visibility_roles: null } }));
+    const res = await app.request('/v1/apps/test-app/agent-guide', {}, makeEnv({}, db));
+    expect(await res.json()).toEqual({ instructions: null, prompts: [] });
+  });
+
+  it('refuses a signed-out caller on a private app, as the tool list does', async () => {
+    const db = mockD1(mockStmt({ first: { instructions: '# secret', prompts: '[]', visibility_mode: 'private', visibility_roles: '[]' } }));
+    const res = await app.request('/v1/apps/test-app/agent-guide', {}, makeEnv({}, db));
+    expect(res.status).toBe(403);
   });
 });

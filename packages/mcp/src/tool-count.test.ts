@@ -86,7 +86,7 @@ describe('an app-scoped /mcp/apps/<id> surface (#157)', () => {
     for (const n of names) expect(n).not.toContain('/');
     // The first request obtains public/live metadata; the authenticated second
     // request asks only for private staged actions owned by this caller (#609).
-    expect(fetched).toEqual(['https://api.test/v1/apps/crm/tools', 'https://api.test/v1/apps/crm/tools?state=staged']);
+    expect(fetched).toEqual(['https://api.test/v1/apps/crm/agent-guide', 'https://api.test/v1/apps/crm/tools', 'https://api.test/v1/apps/crm/tools?state=staged']);
     expect(names).not.toContain('list_app_tools');
   });
 });

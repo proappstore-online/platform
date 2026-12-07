@@ -23,6 +23,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { gateMutation, type SafetyEnv } from './safety.js';
 import { errText } from './errors.js';
+import { invalidateGuideCache } from './app-guide.js';
 
 interface ToolParam {
   type: string;
@@ -235,6 +236,7 @@ export async function fetchVisibleTools(api: Fetcher, apiBase: string, appId: st
 /** Clear the tool cache (e.g. after a publish) */
 export function invalidateCache(): void {
   cachedTools.clear();
+  invalidateGuideCache();
 }
 
 // ── Progressive disclosure (#117) ────────────────────────────────────────────

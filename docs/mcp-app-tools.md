@@ -1582,6 +1582,55 @@ account's grants:
 Both read the MCP worker over the authenticated service binding (`/internal/users/:uid/...`,
 `X-Internal-Token`); those internal routes are not public.
 
+## Instructions and prompts (`instructions`, `prompts`)
+
+An assistant that connects to `https://mcp.proappstore.online/mcp/apps/<app-id>` otherwise learns only
+tool names and descriptions, not how the app is meant to be operated: call order, invariants, what must
+never be done. Put that in the app's own `mcp.json`, one canonical text for every AI client (no
+per-vendor variants; git is the version history):
+
+```json
+{
+  "instructions": "# How to operate this app\nCall `get_profile` first. Never delete a title.",
+  "prompts": [
+    {
+      "name": "tailor_cv",
+      "description": "Tailor the CV to a job description",
+      "arguments": [{ "name": "role", "description": "The job title", "required": true }],
+      "body": "Tailor the CV for the role {{role}}. Use get_profile, then propose edits."
+    }
+  ],
+  "tools": []
+}
+```
+
+| Field | Rule |
+|-------|------|
+| `instructions` | Markdown string, non-empty, at most **16 KB** (UTF-8 bytes). |
+| `prompts` | At most **20**. Each is `{ name, description, arguments?, body }` and nothing else. |
+| `prompts[].name` | `^[a-z][a-z0-9_-]{0,63}$`, unique within the app. |
+| `prompts[].description` | Required, at most 500 characters. |
+| `prompts[].body` | Markdown string, non-empty, at most **16 KB**. |
+| `prompts[].arguments` | Optional, at most 10: `{ name, description?, required? }`, `name` matching `^[a-z][a-z0-9_]{0,39}$`, unique within the prompt. |
+
+Both are optional and independent. Registration (the deploy workflow, `pas publish`, the Agent Teams deploy
+stage) validates them with the tools and **fails the deploy** on a violation (HTTP 400, nothing is written);
+a manifest that drops them clears them. A `{{name}}` placeholder in a `body` must name a declared argument;
+`prompts/get` fills it with the value the client sends and interpolates nothing else. The text is the app's
+own and is never merged with user data.
+
+On `/mcp/apps/<app-id>` the session then serves:
+
+- `instructions` as the MCP `initialize` `instructions`;
+- each prompt through `prompts/list` and `prompts/get`;
+- a fixed read-only tool, **`get_app_instructions`**, for clients that only use tools. It returns the same
+  instructions text followed by the prompt list (name, description, arguments). The name is reserved on an
+  app that ships a guide: an app tool of that name is skipped (and logged), as for `whoami`.
+
+An app with neither field behaves exactly as before: no `instructions`, no prompts, no extra tool. The
+platform reads the guide from `GET /v1/apps/:appId/agent-guide` (public like the tool list; a private app
+shows it only to the callers the tool list is shown to).
+
 ## How tools get registered
 
 There are two paths, both idempotent (re-registering replaces the app's tool set):

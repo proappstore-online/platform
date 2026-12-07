@@ -23,15 +23,14 @@ import { registerTraceTools } from "./trace-tools.js";
 import { registerOwnershipTools } from "./ownership-tools.js";
 import { registerDirectoryTools } from "./directory-tools.js";
 import { registerOidcSessionTools } from "./oidc-session-tools.js";
-import { installToolMetadata } from "./tool-metadata.js";
+import { APP_GUIDE_TOOL, installToolMetadata } from "./tool-metadata.js";
+import { fetchAppGuide, registerAppGuide } from "./app-guide.js";
 import { createAuthChallenge } from "./oauth-provider.js";
 export { OAuthState } from "./oauth-state.js";
 
 /** Build a fresh server for each authenticated HTTP request. No identity or app scope
  * is retained in a transport session after a token refresh or account change. */
 export async function createPasMcpServer(env: Env, props: Record<string, unknown>) {
-  const server = new McpServer({ name: "ProAppStore", version: "0.3.0" }, { jsonSchemaValidator: new CfWorkerJsonSchemaValidator() });
-  installToolMetadata(server);
   let userId: string | null = null;
   let userLogin: string | null = null;
   let userToken: string | null = null;
@@ -54,6 +53,15 @@ export async function createPasMcpServer(env: Env, props: Record<string, unknown
       userRoles = claims?.roles ?? [];
     }
   }
+
+  // #720: an app that ships instructions hands them to the client in `initialize`, which the
+  // server fixes at construction, so the guide is read before the server is built.
+  const guide = appScope ? await fetchAppGuide(env.API, env.API_BASE, appScope, userToken) : null;
+  const server = new McpServer(
+    { name: "ProAppStore", version: "0.3.0" },
+    { jsonSchemaValidator: new CfWorkerJsonSchemaValidator(), ...(guide?.instructions ? { instructions: guide.instructions } : {}) },
+  );
+  installToolMetadata(server);
 
   if (!appScope) {
     // ── Platform-info tools (list_apps, deploy_status, app_info, ─
@@ -158,7 +166,13 @@ export async function createPasMcpServer(env: Env, props: Record<string, unknown
   //    a resident core is registered, plus list_app_tools / call_app_tool fixed to
   //    this app — the rest is one discovery call away and callable by name.
   if (appScope) {
-    const appTools = await fetchVisibleTools(env.API, env.API_BASE, appScope, userToken);
+    // #720: the fallback tool is fixed, so an app tool of that name yields to it (only when the app has a guide).
+    let appTools = await fetchVisibleTools(env.API, env.API_BASE, appScope, userToken);
+    if (guide) {
+      if (appTools.some((t) => t.name === APP_GUIDE_TOOL)) console.warn(`Skipping app tool ${appScope}/${APP_GUIDE_TOOL}: collides with the fixed tool "${APP_GUIDE_TOOL}"`);
+      appTools = appTools.filter((t) => t.name !== APP_GUIDE_TOOL);
+      registerAppGuide(server, guide, appScope);
+    }
     const result = registerAppToolsProgressive(
       server,
       appTools,
