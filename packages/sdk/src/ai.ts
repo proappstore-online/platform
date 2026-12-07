@@ -47,9 +47,8 @@ export interface EmbedResult {
 
 /**
  * Workers AI primitive — server-side LLM + embeddings, included in the
- * platform subscription quota. No per-app key management; the platform
- * pays for the inference and bills usage back via the standard
- * platform-subscription split.
+ * platform quota. No per-app key management; the platform pays for the
+ * inference.
  *
  * @example
  *   const { text } = await app.ai.generate('Write a haiku about yoga');

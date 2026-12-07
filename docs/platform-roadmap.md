@@ -24,10 +24,10 @@ principals are delivered (#432): the model and hardened exchange in `0ae11c55`,
 the lifecycle API, audit and migrations in `ea749539`, and the Console
 management panel in `proappstore-online/console@bfc779d`.
 
-Billing and entitlements have implementations. The product model remains one
-platform subscription, with no per-app purchases or upgrade prompts. The
-intended usage-based developer split does not mean payouts are currently
-enabled; see [payout metering](payout-metering.md).
+Billing and entitlements have implementations. The product model is transaction-only: no subscription, a 10% platform fee on
+each transaction through Stripe Connect and the rest to the creator, with no
+upgrade prompts. The earlier usage-based split is superseded; see the archived
+[payout metering](payout-metering.md).
 
 ## 1. Finish deployed acceptance
 

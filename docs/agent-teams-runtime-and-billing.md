@@ -151,8 +151,8 @@ If we do metered billing, two things must harden first:
   `cost_cap` enforcement hook already exists).
 
 Note: Agent Teams is *creator/build tooling*, arguably a separate product from the
-consumer app-marketplace ($5/mo flat). Metered "compute to build your app" can
-coexist with the flat marketplace sub. **This is an open pricing decision.**
+consumer app marketplace (no subscription; 10% fee per transaction). Metered "compute to build your app" can
+coexist with the transaction fee. **This is an open pricing decision.**
 
 ## ToS
 

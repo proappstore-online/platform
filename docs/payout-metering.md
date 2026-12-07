@@ -7,6 +7,10 @@ description: "Archived payout-metering design retained as history; ProAppStore h
 > **Archived (#381).** ProAppStore has no payouts. Nothing described on this page runs:
 > the payout routes, crons and meter writes are unregistered, and their code was deleted
 > (#450). It remains in git history from `d873cd8`.
+>
+> The usage-share model below is superseded: PAS has no subscription pool. It monetises
+> only on transactions, with a 10% platform fee through Stripe Connect and the rest to the
+> creator (#718).
 
 Creator usage-share payouts are calculated from the `pas_payout_meter` Workers
 Analytics Engine dataset (#25). It is an append-only financial ledger, separate
@@ -19,7 +23,7 @@ to calculate or repair a payout.
 
 | Input | Attribution | Financial use |
 |---|---|---|
-| Verified SDK heartbeat | app id + salted, non-reversible subscriber pseudonym | Per-subscriber session-time share of the monthly subscription pool |
+| Verified SDK heartbeat | app id + salted, non-reversible subscriber pseudonym | Per-subscriber session-time share (superseded usage-share model; no pool exists) |
 | AI Gateway log | app id from `cf-aig-metadata`, provider, model, tokens and provider-reported cost | App LLM-cost evidence, shown alongside the payout preview |
 
 Agent Teams sends `cf-aig-metadata` only on gateway-routed requests, with
@@ -105,7 +109,7 @@ be audited for payouts.
      -H "X-Internal-Token: $INTERNAL_TOKEN"
    ```
 
-3. Review each creator preview. `estimatedCents` is the subscriber-pool share;
+3. Review each creator preview. `estimatedCents` is the usage-share estimate of the archived design;
    `aiCosts` is provider/model token and cost evidence, not a second revenue
    allocation. Investigate any `unattributed` gateway logs before treating the
    LLM-cost view as complete.

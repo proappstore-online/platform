@@ -367,9 +367,9 @@ await app.storage.delete('docs/resume.pdf')
 
 ### Usage tracking (auto-on; drives creator payouts)
 
-ProAppStore is a single $5/mo subscription that unlocks every Pro app. Creators are paid monthly from the pool (minus the 10% platform fee) in proportion to their app's share of total usage. To compute that, the SDK heartbeats `POST /v1/usage/ping` every 60 seconds while the tab is visible and the user is signed in.
+ProAppStore has no subscription: it earns only a 10% fee on each transaction (Stripe Connect), and the creator receives the rest. Usage is not a payout input. The SDK heartbeats `POST /v1/usage/ping` every 60 seconds while the tab is visible and the user is signed in.
 
-**Auto-started by `initPro()`** — you don't need to do anything for your app's usage to count toward your payout. Hidden tabs don't accrue time; closed tabs flush a final ping via `navigator.sendBeacon`.
+**Auto-started by `initPro()`** — you don't need to do anything for platform usage telemetry. Hidden tabs don't accrue time; closed tabs flush a final ping via `navigator.sendBeacon`.
 
 ```ts
 // Default behavior — telemetry on
@@ -550,7 +550,7 @@ await app.sms.broadcast(
 
 ### AI (Server-side LLM + Embeddings)
 
-Workers AI — text generation, chat, and embeddings included in the platform subscription. No per-app key management; the platform handles billing.
+Workers AI — text generation, chat, and embeddings included with the platform. No per-app key management; the platform handles billing.
 
 ```ts
 // Text generation

@@ -79,7 +79,7 @@ the set. Product decisions are the user's — record them as blockers if open.
 | **Realtime** — presence, chat, cursors, multiplayer; must state survive a reload or be authoritative? | rooms vs actions |
 | **Identity and roles** — providers, who can do what, admin surface | platform auth + app roles |
 | **External services** — APIs with keys, AI, maps, push, email/SMS, webhooks | proxy and the platform integrations |
-| **Monetisation** — Pro features | platform subscription only |
+| **Monetisation** — Pro features | platform payments only (10% fee per transaction) |
 | **Background work** — schedules, reapers, digests | unsupported today: interim pattern |
 | **Mobile/PWA, monitoring, agents (MCP)** | UI shell, logs, registered actions |
 

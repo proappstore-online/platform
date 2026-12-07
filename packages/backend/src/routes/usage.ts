@@ -221,7 +221,7 @@ usageRoutes.post('/usage/ping', wrap(async (c) => {
     return c.json({ ok: true, recorded: false, reason: 'unverified-origin', day, sessionSeconds: 0, apiCalls: 0 });
   }
 
-  // SECURITY (#58): usage drives creator payouts from the subscription pool,
+  // SECURITY (#58): usage once drove creator payouts (archived, #381),
   // so only an ACTIVE PAID subscriber's usage may be recorded — otherwise
   // anyone (incl. cheaply-created throwaway accounts) could Sybil-inflate an
   // app's pool share or dilute a rival's. Non-subscribers get a benign ok

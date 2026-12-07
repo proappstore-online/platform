@@ -173,8 +173,8 @@ export interface UpgradeCardProps {
 export function UpgradeCard({
   app,
   title = 'Upgrade to Pro',
-  description = 'Unlock all premium features with a Pro subscription.',
-  priceLabel = '$5/month',
+  description = 'Unlock all premium features.',
+  priceLabel,
   features = ['Cloud sync across devices', 'AI-powered features', 'Unlimited storage', 'Priority support'],
   showBadge = true,
 }: UpgradeCardProps) {
@@ -228,7 +228,7 @@ export function UpgradeCard({
           fontFamily: 'inherit',
         }}
       >
-        Subscribe — {priceLabel}
+        {priceLabel ? `Subscribe — ${priceLabel}` : 'Subscribe'}
       </button>
     </div>
   );

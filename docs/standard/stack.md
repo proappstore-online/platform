@@ -58,7 +58,7 @@ clause that says why.
 | Show a map or resolve an address | `app.maps` | Google Maps / Mapbox keys in the client | [017](#pas-stack-017) |
 | Notify users when away | `app.notifications` | OneSignal, FCM client SDKs | [018](#pas-stack-018) |
 | Send email, SMS, webhooks | `app.email`, `app.sms`, `app.webhooks` | SendGrid/Resend/Twilio from the browser | [019](#pas-stack-019) |
-| Charge for Pro features | Platform subscription: `useProGate`, `GateScreen`, `app.license` | Own Stripe/Paddle checkout, per-app prices | [020](#pas-stack-020) |
+| Charge for Pro features | Platform payments (Stripe Connect, 10% fee per transaction): `useProGate`, `GateScreen`, `app.license` | Own Stripe/Paddle checkout, per-app prices | [020](#pas-stack-020) |
 | See failures in production | `app.logs` (auto) | GA/Mixpanel/PostHog/Sentry-style trackers | [021](#pas-stack-021) |
 | Build an accessible app shell | `@proappstore/sdk/ui`, design tokens | Brand overrides | [022](#pas-stack-022) |
 | Let an AI agent operate it | The same `mcp.json` actions via `mcp.proappstore.online` | A second agent API or own MCP server | [023](#pas-stack-023) |
@@ -93,7 +93,7 @@ flowchart TD
     R -- maps --> T[app.maps · 017]
     R -- push --> U[app.notifications · 018]
     R -- email / SMS / webhook --> V[app.email · app.sms · app.webhooks · 019]
-    R -- payment --> W[Platform subscription gates · 020]
+    R -- payment --> W[Platform payments and gates · 020]
     R -- none --> X{Pure client-side library?}
     X -- yes --> Y[Add it · 024]
     X -- no --> Z[Not in the standard: open an issue<br/>flagged for human validation]
@@ -790,17 +790,17 @@ await fetch('https://api.sendgrid.com/v3/mail/send', { headers: { Authorization:
 
 **Supporting links.** [SDK overview — surfaces](../sdk-overview.md#surfaces), [Integrations chapter](./integrations.md).
 
-### PAS-STACK-020 — Monetisation is the platform subscription; no per-app pricing or checkout {#pas-stack-020}
+### PAS-STACK-020 — Monetisation goes through the platform's payments; no per-app pricing or checkout {#pas-stack-020}
 
 **Severity:** High · **Verification:** Manual · **Enforcement:** none (recommended) · **Since:** 1.1
 
-**Rule.** The app MUST rely on the single platform subscription through `app.subscription` (`status`, `openCheckout`, `openPortal`) and the SDK's gate components, and `app.license` where a key is needed. It MUST NOT integrate Stripe or another processor itself, set its own price, or show in-app upgrade prompts beyond the SDK's `UpgradeCard` / `GateScreen`.
+**Rule.** The app MUST take any payment through the platform's payment flow (`app.subscription` — `status`, `openCheckout`, `openPortal` — and the SDK's gate components, and `app.license` where a key is needed). It MUST NOT integrate Stripe or another processor itself, set its own price, or show in-app upgrade prompts beyond the SDK's `UpgradeCard` / `GateScreen`.
 
 **Applicability.** All apps distributed on ProAppStore.
 
-**Rationale.** One $5/month subscription unlocks every Pro app and creators are paid from the pool by usage; a separate checkout breaks that model and the payout attribution, and a processor key in the app is a credential leak.
+**Rationale.** ProAppStore earns only a 10% platform fee on each transaction processed through Stripe Connect, and the creator receives the rest; a separate checkout bypasses the fee and the creator's payout, and a processor key in the app is a credential leak.
 
-**Recommended implementation.** `useProSubscription(app)` (`isPro`) / `useProGate(app)` or `<AppShell>`; `app.subscription.openCheckout(…)` only via the SDK components; `app.usage` stays on so payouts are attributed.
+**Recommended implementation.** `useProSubscription(app)` (`isPro`) / `useProGate(app)` or `<AppShell>`; `app.subscription.openCheckout(…)` only via the SDK components; `app.usage` stays on (platform telemetry).
 
 **Conforming example.**
 
@@ -822,7 +822,7 @@ await stripe.redirectToCheckout({ lineItems: [{ price: 'price_myapp_pro', quanti
 
 **Remediation.** Remove the processor integration and pricing UI; gate with the SDK components; re-enable usage telemetry.
 
-**Tests.** A non-subscriber sees `GateScreen`/`UpgradeCard` and a subscriber sees the feature on the live app; no processor dependency.
+**Tests.** A user without access sees `GateScreen`/`UpgradeCard` and a user with access sees the feature on the live app; no processor dependency.
 
 **Supporting links.** [Stripe and entitlements](../stripe-entitlements.md), [UI — GateScreen](../ui.md#gatescreen), [UI — UpgradeCard](../ui.md#upgradecard), [Integrations chapter](./integrations.md).
 

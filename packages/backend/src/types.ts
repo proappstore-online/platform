@@ -43,7 +43,7 @@ export interface Env {
   ROOM: DurableObjectNamespace;
   STRIPE_SECRET_KEY: string;
   STRIPE_WEBHOOK_SECRET: string;
-  /** Stripe price ID for the $5/mo platform subscription. Read by GET /v1/pricing. */
+  /** Stripe price ID for the platform Pro entitlement. Read by GET /v1/pricing. */
   STRIPE_PRO_MONTHLY_PRICE_ID?: string;
   /**
    * App billing's test-mode identity (#519), both optional and independent of the live keys above: an app's
@@ -303,8 +303,8 @@ export interface LicenseRow {
 
 /**
  * Per-(app, user, day) usage rollup row. Mirrors the `usage_daily` table.
- * The monthly payout cron sums these to compute each creator's share of
- * the subscriber pool.
+ * Payouts are archived (#381); this is retained for heartbeat rate limiting
+ * and usage screens only.
  */
 interface UsageRow {
   app_id: string;

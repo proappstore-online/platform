@@ -14,7 +14,7 @@ apps a developer ships once and a customer (or another developer) shapes to
 their needs with an LLM at the keyboard. Forking + AI pairing is the
 customization story.
 
-The free side (`fas`) already exists. Pro adds Stripe-backed subscriptions,
+The free side (`fas`) already exists. Pro adds Stripe Connect payments,
 license keys, premium primitives. Same Cloudflare Workers + D1 stack.
 
 ## Two categories of apps
@@ -64,32 +64,24 @@ Out of scope on purpose: full Class A products (Uber, Slack, Figma, Notion).
 Hosting those well requires becoming a generic SaaS platform, which isn't
 the bet.
 
-## Revenue model: one flat subscription, split by usage
+## Revenue model: 10% of each transaction
 
-ProAppStore is **one subscription tier**. Users pay a single monthly fee to
-the platform and get full access to every app. No per-app purchases, no
-upgrade prompts, no freemium gates inside apps.
+ProAppStore has **no subscription**. Apps are free to use, and the platform
+earns only on transactions: when a user pays for something inside a PAS app,
+the payment goes through Stripe Connect, the platform keeps a **10% fee**, and
+the creator receives the rest. No transaction, no fee.
 
-Apps never ask users to pay separately. The platform owns subscription
-entitlements; signing in alone is not a promise of an active subscription.
-
-The intended revenue model pays app developers through **usage-based splits**: the platform
-tracks which apps each subscriber actually uses (time spent, sessions, API
-calls) and distributes the subscription pool proportionally. A subscriber
-who spends 80% of their time in one app sends 80% of their subscription
-fee to that app's developer (minus the platform's 10% commission).
-
-This is the product policy, not a statement that payouts are currently enabled.
-The retired payout implementation has been removed (#450); billing,
-entitlements, usage measurement and payout availability must be assessed
-separately. See [payout metering](docs/payout-metering.md).
+There is no subscription pool and no usage-proportional (Spotify-style)
+payout. Usage metering is not a revenue input. See the archived
+[payout metering](docs/payout-metering.md) design for history.
 
 This means:
-- **Apps must not gate features behind payments.** All features are included.
-- **Apps must not show upgrade prompts.** There is nothing to upgrade to.
-- **The `@proappstore/sdk` subscription API exists for the platform to verify
-  the user has an active platform subscription**, not for per-app billing.
-- **No per-app Stripe checkout.** The platform handles all billing centrally.
+- **Apps take payments only through the platform's Stripe Connect flow.** The
+  10% fee is applied there, centrally.
+- **No per-app Stripe checkout or processor of the app's own.** A separate
+  checkout would bypass the platform fee and the creator's payout.
+- **Apps have no platform plan to upgrade to.** There is no tier, so apps must
+  not show upgrade prompts or a platform price.
 
 ## Why one storefront, not two platforms
 
@@ -197,8 +189,9 @@ Use a reference app to prove the complete path: create through MCP, deploy,
 apply schema/register actions, run authenticated tests, inspect failures and
 recover without changing identity or handling credentials manually. Publish a
 storefront listing only when the owner requests publication and the app meets
-the release standard. Ready listings explain access and sign-up under the single
-platform subscription; they must not advertise per-app pricing tiers.
+the release standard. Ready listings explain access and sign-up, and how any in-app
+purchase is paid through the platform's transaction flow; they must not advertise
+a platform subscription.
 
 ## Open decisions
 

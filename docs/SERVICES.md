@@ -392,7 +392,6 @@ delivered earnings per developer and nets `developer_clawbacks` first:
 
 ## What this doesn't change
 
-- The existing $5/mo subscription model for app users is untouched
-- App usage-based creator payouts continue as-is
+- PAS has no app-user subscription; it earns a 10% fee per transaction (Stripe Connect), and this does not change that
 - Agent-teams (AI agents) remain separate — a dev can use them as tools
-- A developer can be both an app creator (subscription revenue) AND a service provider (prompt revenue)
+- A developer can be both an app creator (transaction revenue) AND a service provider (prompt revenue)

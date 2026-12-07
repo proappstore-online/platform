@@ -942,11 +942,11 @@ Tests: A send from the live app arrives; `app.webhooks.test(id)` reports deliver
 
 Supporting links: [SDK overview — surfaces](../sdk-overview.md#surfaces), [Integrations chapter](./integrations.md).
 
-### PAS-STACK-020 — Monetisation is the platform subscription; no per-app pricing or checkout
+### PAS-STACK-020 — Monetisation goes through the platform's payments; no per-app pricing or checkout
 URL: https://docs.proappstore.online/standard/stack/#pas-stack-020
 Severity: high · Verification: manual (Manual) · Enforcement: none (recommended) · Since: 1.1
 
-Rule: The app MUST rely on the single platform subscription through `app.subscription` (`status`, `openCheckout`, `openPortal`) and the SDK's gate components, and `app.license` where a key is needed. It MUST NOT integrate Stripe or another processor itself, set its own price, or show in-app upgrade prompts beyond the SDK's `UpgradeCard` / `GateScreen`.
+Rule: The app MUST take any payment through the platform's payment flow (`app.subscription` — `status`, `openCheckout`, `openPortal` — and the SDK's gate components, and `app.license` where a key is needed). It MUST NOT integrate Stripe or another processor itself, set its own price, or show in-app upgrade prompts beyond the SDK's `UpgradeCard` / `GateScreen`.
 
 *
 
@@ -954,11 +954,11 @@ Applicability: All apps distributed on ProAppStore.
 
 *
 
-Rationale: One $5/month subscription unlocks every Pro app and creators are paid from the pool by usage; a separate checkout breaks that model and the payout attribution, and a processor key in the app is a credential leak.
+Rationale: ProAppStore earns only a 10% platform fee on each transaction processed through Stripe Connect, and the creator receives the rest; a separate checkout bypasses the fee and the creator's payout, and a processor key in the app is a credential leak.
 
 *
 
-Recommended implementation: `useProSubscription(app)` (`isPro`) / `useProGate(app)` or `<AppShell>`; `app.subscription.openCheckout(…)` only via the SDK components; `app.usage` stays on so payouts are attributed.
+Recommended implementation: `useProSubscription(app)` (`isPro`) / `useProGate(app)` or `<AppShell>`; `app.subscription.openCheckout(…)` only via the SDK components; `app.usage` stays on (platform telemetry).
 
 *
 
@@ -986,7 +986,7 @@ Remediation: Remove the processor integration and pricing UI; gate with the SDK 
 
 *
 
-Tests: A non-subscriber sees `GateScreen`/`UpgradeCard` and a subscriber sees the feature on the live app; no processor dependency.
+Tests: A user without access sees `GateScreen`/`UpgradeCard` and a user with access sees the feature on the live app; no processor dependency.
 
 *
 

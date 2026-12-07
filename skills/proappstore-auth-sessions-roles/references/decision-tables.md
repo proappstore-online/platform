@@ -45,6 +45,6 @@ platform today; verify methods with `sdk_reference` before quoting them.
 ## Subscription gates are not permissions
 
 `useProGate` / `GateScreen` / `AppShell` decide *signed-out* vs *no
-subscription* vs *ready* — the platform subscription, not a role
+subscription* vs *ready* — the platform entitlement, not a role
 ([PAS-STACK-020](https://docs.proappstore.online/standard/stack/#pas-stack-020)). Do not use them as the
 authorization boundary either; the action's manifest and SQL are.

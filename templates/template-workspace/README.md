@@ -45,7 +45,7 @@ it protects.
 ## What this template deliberately does not do
 
 Public catalogues or two-sided markets (marketplace archetype), community events (membership
-archetype), payments (the platform subscription is the only billing). Nothing about a person
+archetype), payments (platform payments are the only billing). Nothing about a person
 is stored beyond the display name they set per workspace.
 
 ## Standard audit (1.5)
