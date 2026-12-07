@@ -29,6 +29,7 @@ import { verifyCallerGrant } from './caller-grant.js';
 import { asAppId } from './accounts/contract.js';
 import { CREDENTIAL_CONTEXT_VERSION } from '@proappstore/build-core';
 import { fileQuotaRefusal } from '../routes/storage.js';
+import { isProtectedKey, protectedObjectKey, signPlaybackUrl } from './playback-url.js';
 import { EmailError, assertNoServerDecidedFields, getSend, listIdentities, sendAppEmail, type EmailErrorCode } from './app-email.js';
 
 export const SYSTEM_WORKER_USER = 'system:worker';
@@ -469,6 +470,28 @@ export async function workerStorageGet(env: Env, appId: string, key: unknown): P
   const object = await env.STORAGE.get(workerStorageKey(appId, key));
   if (!object) return null;
   return { body: await object.arrayBuffer(), contentType: object.httpMetadata?.contentType ?? 'application/octet-stream' };
+}
+
+/**
+ * A short-lived, app- and object-bound URL for the protected object `<app>/_protected/<key>` (#715), or null
+ * when there is no such object, so a worker cannot use the platform to probe keys. The worker calls this only
+ * after its own code has verified that the user may see the object: the platform checks the worker, not the user.
+ * The URL is relative (`/v1/apps/<app>/media/<key>?exp=&sig=`): put the API origin, or `/.pas/api` on the app's
+ * own origin, in front of it.
+ */
+export async function workerStorageSignUrl(
+  env: Pick<Env, 'STORAGE' | 'SESSION_SIGNING_KEY'>, appId: string, key: unknown, opts?: { expiresIn?: unknown },
+): Promise<{ url: string; expires_at: number } | null> {
+  if (!isProtectedKey(key)) throw new WorkerCallError('BadRequest', 'key must be a relative path of [A-Za-z0-9_.-/] with no empty, . or .. segment');
+  const ttl = opts?.expiresIn === undefined ? undefined : opts.expiresIn;
+  if (ttl !== undefined && typeof ttl !== 'number') throw new WorkerCallError('BadRequest', 'expiresIn must be a whole number of seconds');
+  if (!(await env.STORAGE.head(protectedObjectKey(appId, key)))) return null;
+  try {
+    return await signPlaybackUrl(env, appId, key, ttl);
+  } catch (e) {
+    if (e instanceof RangeError) throw new WorkerCallError('BadRequest', e.message);
+    throw e;
+  }
 }
 
 // ── log ─────────────────────────────────────────────────────────────────────

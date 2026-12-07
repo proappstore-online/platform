@@ -8,6 +8,7 @@
  *   env.PAS.actions.call(name, params, ctx)      env.PAS.actions.batch(calls, ctx)   (ctx.as: a caller grant, #260)
  *   env.PAS.secrets.get(name, ctx)               env.PAS.log(level, message, fields, ctx)
  *   env.PAS.storage.put(key, body, opts, ctx)    env.PAS.storage.get(key, ctx)
+ *   env.PAS.storage.signUrl(key, { expiresIn }, ctx)   → { url, expires_at } | null   (#715: expiring playback URL for a protected object)
  *   env.PAS.connectors.token(name, { repo?, mode? }, ctx)   (#258)
  *   env.PAS.rooms.publish(roomId, data, ctx)     → { delivered }   (#351)
  *   env.PAS.mail.send(input, ctx)                → send record   (#566: SDK `pas.email.send`; the binding name `email` is a reserved handler)
@@ -25,7 +26,7 @@ import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import type { Env } from '../types.js';
 import {
   authorizeWorkerCall, recordWorkerCall, workerActionBatch, workerActionCall, workerLog,
-  workerAppsQuery, workerConnectorToken, workerEmailGet, workerEmailIdentities, workerEmailSend, workerSecretGet, workerStorageGet, workerStoragePut, WorkerCallError, type CallerIdentity,
+  workerAppsQuery, workerConnectorToken, workerEmailGet, workerEmailIdentities, workerEmailSend, workerSecretGet, workerStorageGet, workerStoragePut, workerStorageSignUrl, WorkerCallError, type CallerIdentity,
 } from '../lib/app-worker-calls.js';
 import { workerRoomPublish } from '../lib/room-access.js';
 import { workerGoogleCalendar } from '../lib/google-calendar-worker.js';
@@ -94,6 +95,10 @@ class StorageApi extends RpcTarget {
   }
   get(key: string, ctx: unknown): Promise<{ body: ArrayBuffer; contentType: string } | null> {
     return this.#run('storage.get', '', ctx, (appId) => workerStorageGet(this.#env, appId, key));
+  }
+  /** An expiring URL for `<app>/_protected/<key>` (#715); null when the object does not exist. */
+  signUrl(key: string, opts: { expiresIn?: number } | undefined, ctx: unknown): Promise<{ url: string; expires_at: number } | null> {
+    return this.#run('storage.signUrl', '', ctx, (appId) => workerStorageSignUrl(this.#env, appId, key, opts));
   }
 }
 

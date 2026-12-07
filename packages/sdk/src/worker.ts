@@ -186,6 +186,17 @@ export interface PasClient {
     /** Stored under the app's worker namespace, never a user's files. ≤ 10 MB. */
     put(key: string, body: string | ArrayBuffer | Uint8Array, opts?: { contentType?: string }): Promise<{ key: string; size: number }>;
     get(key: string): Promise<{ body: ArrayBuffer; contentType: string } | null>;
+    /**
+     * An expiring URL for the protected object `<app>/_protected/<key>` (#715), for a `<video>` or `<track>`
+     * element, which cannot send a session. Call it ONLY after your own code has verified that the signed-in
+     * user may see the object: the platform checks that this worker is yours, not who is watching. `key` is a
+     * plain relative path (no `..`); the owner uploads the object with `storage.upload('_protected/<key>', file)`.
+     * `expiresIn` is whole seconds, 1 to 3600, default 300. Resolves null when there is no such object, and rejects
+     * with BadRequest for a bad key or lifetime. `url` is relative (`/v1/apps/<app>/media/<key>?exp=…&sig=…`): put
+     * `https://api.proappstore.online`, or `/.pas/api` on your own origin, in front of it. Served with byte ranges,
+     * `private, no-store`, and only until `expires_at` (unix seconds).
+     */
+    signUrl(key: string, opts?: { expiresIn?: number }): Promise<{ url: string; expires_at: number } | null>;
   };
   rooms: {
     /**
@@ -245,7 +256,7 @@ interface PasBinding {
   actions: { call(name: string, params: unknown, ctx: CallCtx): Promise<unknown>; batch(calls: unknown, ctx: CallCtx): Promise<unknown> };
   secrets: { get(name: string, ctx: CallCtx): Promise<string | null> };
   connectors: { token(name: string, opts: unknown, ctx: CallCtx): Promise<string | null>; googleCalendar(name: string, request: GoogleCalendarRequest, ctx: CallCtx): Promise<Record<string, unknown>> };
-  storage: { put(key: string, body: unknown, opts: unknown, ctx: CallCtx): Promise<unknown>; get(key: string, ctx: CallCtx): Promise<unknown> };
+  storage: { put(key: string, body: unknown, opts: unknown, ctx: CallCtx): Promise<unknown>; get(key: string, ctx: CallCtx): Promise<unknown>; signUrl(key: string, opts: unknown, ctx: CallCtx): Promise<unknown> };
   rooms: { publish(roomId: string, data: unknown, ctx: CallCtx): Promise<unknown> };
   apps: { query(appId: string, action: string, params: unknown, ctx: CallCtx): Promise<unknown> };
   /** `email` is a reserved WorkerEntrypoint handler name, so the platform binding calls it `mail`. */
@@ -275,6 +286,7 @@ export function pasClient(env: AppWorkerEnv, event: Pick<AppWorkerEvent, 'id' | 
     storage: {
       put: (key, body, opts) => pas.storage.put(key, body, opts ?? {}, ctx) as Promise<{ key: string; size: number }>,
       get: (key) => pas.storage.get(key, ctx) as Promise<{ body: ArrayBuffer; contentType: string } | null>,
+      signUrl: (key, opts) => pas.storage.signUrl(key, opts ?? {}, ctx) as Promise<{ url: string; expires_at: number } | null>,
     },
     rooms: { publish: (roomId, data) => pas.rooms.publish(roomId, data, ctx) as Promise<{ delivered: number }> },
     email: {

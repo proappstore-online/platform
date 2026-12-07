@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { app } from '../index.js';
 import { testToken, TEST_SK, mockStmt, mockD1, makeEnv as sharedMakeEnv } from '../test-helpers.js';
 import { forgetAppVisibility } from '../lib/visibility.js';
+import { signPlaybackUrl } from '../lib/playback-url.js';
 
 const TOK = await testToken('gh:1');
 const TOK_B = await testToken('gh:2');
@@ -993,6 +994,247 @@ describe('GET /v1/apps/:appId/public/* — byte-range downloads (#714)', () => {
         }
       }
       expect(gets).toHaveLength(0); // storage was never touched for a refused caller
+    });
+  });
+});
+
+// #715: protected media, served only through an expiring, app- and object-bound URL. Synthetic bytes only.
+describe('protected media: _protected/ objects and GET /v1/apps/:appId/media/* (#715)', () => {
+  const BYTES = Uint8Array.from({ length: 100 }, (_, i) => i);
+  const VTT = new TextEncoder().encode('WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n');
+  const objects = new Map<string, { bytes: Uint8Array; type: string }>();
+  const reads: string[] = [];
+  const bucket = () => makeStorage({
+    get: vi.fn(async (k: string, opts?: { range?: { offset: number; length: number } }) => {
+      reads.push(k);
+      const o = objects.get(k);
+      if (!o) return null;
+      const bytes = opts?.range ? o.bytes.slice(opts.range.offset, opts.range.offset + opts.range.length) : o.bytes;
+      return { size: o.bytes.length, body: new Response(bytes).body, httpEtag: '"p1"', writeHttpMetadata: (h: Headers) => h.set('content-type', o.type) };
+    }) as unknown as R2Bucket['get'],
+    head: vi.fn(async (k: string) => (objects.has(k) ? {} : null)) as unknown as R2Bucket['head'],
+    put: vi.fn(async (k: string, body: ArrayBuffer, o?: { httpMetadata?: { contentType?: string } }) => { objects.set(k, { bytes: new Uint8Array(body), type: o?.httpMetadata?.contentType ?? '' }); }) as unknown as R2Bucket['put'],
+    delete: vi.fn(async (k: string) => { objects.delete(k); }) as unknown as R2Bucket['delete'],
+  });
+  const env = () => makeEnv({ STORAGE: bucket() });
+  const signed = async (appId: string, key: string, ttl = 300, now?: number) => (await signPlaybackUrl({ SESSION_SIGNING_KEY: TEST_SK }, appId, key, ttl, now)).url;
+  const get = (url: string, headers: Record<string, string> = {}, e = env()) => app.request(url, { headers }, e);
+  const bytes = async (res: Response) => [...new Uint8Array(await res.arrayBuffer())];
+
+  beforeEach(() => {
+    objects.clear(); reads.length = 0; forgetAppVisibility();
+    objects.set('myapp/_protected/lessons/intro.mp4', { bytes: BYTES, type: 'video/mp4' });
+    objects.set('myapp/_protected/lessons/en.vtt', { bytes: VTT, type: 'text/vtt' });
+    objects.set('other/_protected/lessons/intro.mp4', { bytes: BYTES.map((b) => 255 - b), type: 'video/mp4' });
+    objects.set('myapp/_public/banner.png', { bytes: BYTES, type: 'image/png' });
+    objects.set('myapp/gh:1/secret.txt', { bytes: BYTES, type: 'text/plain' });
+  });
+
+  describe('valid playback', () => {
+    it('serves the whole object to a request with no session, privately', async () => {
+      const res = await get(await signed('myapp', 'lessons/intro.mp4'));
+      expect(res.status).toBe(200);
+      expect(await bytes(res)).toEqual([...BYTES]);
+      expect(res.headers.get('content-type')).toBe('video/mp4');
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('access-control-expose-headers')).toBe('Content-Range, Accept-Ranges');
+      expect(res.headers.get('set-cookie')).toBeNull();
+    });
+
+    it('serves byte ranges exactly as the public route does (#714): partial, suffix, open-ended, unsatisfiable, ignored', async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4');
+      const part = await get(url, { Range: 'bytes=10-19' });
+      expect(part.status).toBe(206);
+      expect(part.headers.get('content-range')).toBe('bytes 10-19/100');
+      expect(part.headers.get('content-length')).toBe('10');
+      expect(part.headers.get('cache-control')).toBe('private, no-store');
+      expect(await bytes(part)).toEqual([...BYTES.slice(10, 20)]);
+      expect((await bytes(await get(url, { Range: 'bytes=-5' })))).toEqual([...BYTES.slice(95)]);
+      expect((await get(url, { Range: 'bytes=90-' })).headers.get('content-range')).toBe('bytes 90-99/100');
+      const unsat = await get(url, { Range: 'bytes=100-' });
+      expect(unsat.status).toBe(416);
+      expect(unsat.headers.get('content-range')).toBe('bytes */100');
+      expect((await get(url, { Range: 'bytes=abc' })).status).toBe(200);
+      expect((await get(url, { Range: 'bytes=0-9,20-29' })).status).toBe(200);
+    });
+
+    it('serves captions as text/vtt, privately, with ranges', async () => {
+      const res = await get(await signed('myapp', 'lessons/en.vtt'));
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('text/vtt');
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(await res.text()).toContain('WEBVTT');
+      expect((await get(await signed('myapp', 'lessons/en.vtt'), { Range: 'bytes=0-5' })).status).toBe(206);
+    });
+
+    it('serves an active-document type sandboxed, as the public route does', async () => {
+      objects.set('myapp/_protected/doc.xml', { bytes: BYTES, type: 'application/xml' });
+      expect((await get(await signed('myapp', 'doc.xml'))).headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      expect((await get(await signed('myapp', 'lessons/intro.mp4'))).headers.get('content-security-policy')).toBeNull();
+    });
+
+    it('keeps the nosniff, cache and ETag headers on 206 and 416 too', async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4');
+      for (const range of ['bytes=0-9', 'bytes=500-']) {
+        const res = await get(url, { Range: range });
+        expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+        expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(res.headers.get('etag')).toBe('"p1"');
+        expect(res.headers.get('cache-control')).toBe(range === 'bytes=0-9' ? 'private, no-store' : 'no-store');
+      }
+    });
+  });
+
+  describe('unsigned, expired and tampered requests never read the bucket', () => {
+    it('401 with no exp and no sig', async () => {
+      const res = await get('/v1/apps/myapp/media/lessons/intro.mp4');
+      expect(res.status).toBe(401);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(reads).toEqual([]);
+    });
+
+    it('403 once expired', async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4', 60, Math.floor(Date.now() / 1000) - 120);
+      const res = await get(url);
+      expect(res.status).toBe(403);
+      expect(await res.text()).toContain('expired');
+      expect(reads).toEqual([]);
+    });
+
+    it('403 when the object, the app, the expiry or the signature is changed', async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4');
+      const q = new URL(url, 'https://x').searchParams;
+      const exp = q.get('exp')!;
+      const sig = q.get('sig')!;
+      const tampered = [
+        `/v1/apps/myapp/media/lessons/en.vtt?exp=${exp}&sig=${sig}`, // another object
+        `/v1/apps/other/media/lessons/intro.mp4?exp=${exp}&sig=${sig}`, // another app
+        `/v1/apps/myapp/media/lessons/intro.mp4?exp=${Number(exp) + 3000}&sig=${sig}`, // a longer life
+        `/v1/apps/myapp/media/lessons/intro.mp4?exp=${exp}&sig=${sig.replace(/.$/, (c) => (c === 'a' ? 'b' : 'a'))}`,
+        `/v1/apps/myapp/media/lessons/intro.mp4?exp=${exp}&sig=${'0'.repeat(64)}`,
+        `/v1/apps/myapp/media/lessons/intro.mp4?exp=${exp}`, // no signature
+        `/v1/apps/myapp/media/lessons/intro.mp4?sig=${sig}`, // no expiry
+        `/v1/apps/myapp/media/lessons/intro.mp4?exp=abc&sig=${sig}`,
+      ];
+      for (const path of tampered) {
+        const res = await get(path);
+        expect(res.status, path).toBe(403);
+        expect(res.headers.get('cache-control')).toBe('private, no-store');
+      }
+      expect(reads).toEqual([]);
+    });
+
+    it('a sign-in cannot stand in for a signature: a valid session alone is still unsigned', async () => {
+      expect((await get('/v1/apps/myapp/media/lessons/intro.mp4', { Authorization: `Bearer ${TOK}` })).status).toBe(401);
+    });
+  });
+
+  describe('cross-app and out-of-prefix requests', () => {
+    it("a link signed for one app does not open another app's object of the same key", async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4');
+      const asOther = url.replace('/apps/myapp/', '/apps/other/');
+      expect((await get(asOther)).status).toBe(403);
+      expect(reads).toEqual([]);
+      // And its own app serves its own bytes, not the other app's.
+      expect(await bytes(await get(url))).toEqual([...BYTES]);
+    });
+
+    it('a signature cannot be used to reach any other prefix of the app', async () => {
+      for (const key of ['../_public/banner.png', '../gh:1/secret.txt', '_public/banner.png', 'a/../../_public/banner.png', '%2e%2e/_public/banner.png', 'lessons/../intro.mp4']) {
+        // The platform refuses to sign such a key at all, so forge a link by hand with a signature borrowed from a real one.
+        const real = new URL(await signed('myapp', 'lessons/intro.mp4'), 'https://x').searchParams;
+        const res = await get(`/v1/apps/myapp/media/${key}?exp=${real.get('exp')}&sig=${real.get('sig')}`);
+        expect([403, 404], key).toContain(res.status);
+        expect(res.status, key).not.toBe(200);
+      }
+      expect(reads.filter((k) => !k.startsWith('myapp/_protected/') && !k.startsWith('myapp/_protected'))).toEqual([]);
+      expect(reads).not.toContain('myapp/_public/banner.png');
+      expect(reads).not.toContain('myapp/gh:1/secret.txt');
+    });
+
+    it('an object outside _protected/ cannot be signed for at all, so it has no link to serve', async () => {
+      await expect(signed('myapp', '../_public/banner.png')).rejects.toBeInstanceOf(TypeError);
+      // A key that is valid but names a path that only exists elsewhere is a plain 404.
+      expect((await get(await signed('myapp', 'banner.png'))).status).toBe(404);
+      expect((await get(await signed('myapp', 'secret.txt'))).status).toBe(404);
+    });
+
+    it('404 for a signed link to an object that is gone', async () => {
+      const url = await signed('myapp', 'lessons/intro.mp4');
+      objects.delete('myapp/_protected/lessons/intro.mp4');
+      const res = await get(url);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+    });
+  });
+
+  describe('protected objects are reachable by no other route', () => {
+    it('the public route and the private routes do not serve them', async () => {
+      for (const path of ['/v1/apps/myapp/public/_protected/lessons/intro.mp4', '/v1/apps/myapp/public/lessons/intro.mp4', '/v1/apps/myapp/public/../_protected/lessons/intro.mp4']) {
+        expect((await get(path)).status, path).toBe(404);
+      }
+      const ownerDb = () => mockD1(mockStmt({ first: { creator_id: 'gh:1' } }));
+      const res = await app.request('/v1/apps/myapp/storage/_protected/lessons/intro.mp4', { headers: { Authorization: `Bearer ${TOK}` } }, makeEnv({ STORAGE: bucket() }, ownerDb()));
+      expect(res.status).toBe(404); // the owner's own private namespace, which holds nothing there
+      expect(reads).not.toContain('myapp/_protected/lessons/intro.mp4');
+    });
+
+    it('is not listed by GET /files', async () => {
+      const storage = bucket();
+      (storage.list as ReturnType<typeof vi.fn>).mockImplementation(async ({ prefix }: { prefix: string }) => ({ objects: [...objects.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key, size: 1, uploaded: new Date() })) }));
+      const res = await app.request('/v1/apps/myapp/files', { headers: { Authorization: `Bearer ${TOK}` } }, makeEnv({ STORAGE: storage }));
+      expect(JSON.stringify(await res.json())).not.toContain('_protected');
+    });
+  });
+
+  describe('uploading and deleting protected media is the app owner\'s alone', () => {
+    const ownerDb = () => mockD1(mockStmt({ first: { creator_id: 'gh:1' } }));
+    const put = (path: string, token: string | null, db?: ReturnType<typeof mockD1>, type = 'video/mp4') =>
+      app.request(`/v1/apps/myapp/storage/${path}`, { method: 'PUT', headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': type }, body: new Uint8Array([1, 2, 3]) }, makeEnv({ STORAGE: bucket() }, db));
+
+    it('the owner writes to <app>/_protected/<path> and gets no plain URL back', async () => {
+      const res = await put('_protected/lessons/new.mp4', TOK, ownerDb());
+      expect(res.status).toBe(200);
+      const body = await res.json() as Record<string, unknown>;
+      expect(body).toMatchObject({ key: '_protected/lessons/new.mp4', size: 3, contentType: 'video/mp4' });
+      expect(body).not.toHaveProperty('url');
+      expect(objects.has('myapp/_protected/lessons/new.mp4')).toBe(true);
+    });
+
+    it('anyone who is not the owner is refused, signed in or not', async () => {
+      const notOwner = () => mockD1(mockStmt({ first: { creator_id: 'gh:99' } }));
+      expect((await put('_protected/x.mp4', null)).status).toBe(401);
+      expect((await put('_protected/x.mp4', TOK_B, notOwner())).status).toBe(403);
+      expect((await put('_protected/x.mp4', OUTSIDER, notOwner())).status).toBe(403);
+      expect(objects.has('myapp/_protected/x.mp4')).toBe(false);
+    });
+
+    it('refuses empty, dot and traversal segments and an encoded traversal', async () => {
+      // (A literal `/./` or `/../` never reaches the route: the URL parser collapses it first; the key rule is unit-tested in playback-url.test.ts.)
+      for (const path of ['_protected/', '_protected/a//b.mp4', '_protected/a%2f..%2fb.mp4', '_protected/a%2e%2e%2fb.mp4', '_protected/a b.mp4', '_protected/a\b.mp4', `_protected/${'x'.repeat(600)}`]) {
+        const res = await put(path, TOK, ownerDb());
+        expect([400, 404], path).toContain(res.status);
+        expect(res.status).not.toBe(200);
+      }
+      expect([...objects.keys()].filter((k) => k.includes('..'))).toEqual([]);
+    });
+
+    it('still refuses the active content types a public upload refuses', async () => {
+      expect((await put('_protected/page.html', TOK, ownerDb(), 'text/html')).status).toBe(400);
+      expect((await put('_protected/en.vtt', TOK, ownerDb(), 'text/vtt')).status).toBe(200);
+    });
+
+    it('the owner deletes it, a missing one is a 404, and nobody else can', async () => {
+      const del = (path: string, token: string, db: ReturnType<typeof mockD1>) =>
+        app.request(`/v1/apps/myapp/storage/${path}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }, makeEnv({ STORAGE: bucket() }, db));
+      expect((await del('_protected/lessons/intro.mp4', TOK_B, mockD1(mockStmt({ first: { creator_id: 'gh:99' } })))).status).toBe(403);
+      expect(objects.has('myapp/_protected/lessons/intro.mp4')).toBe(true);
+      expect((await del('_protected/lessons/intro.mp4', TOK, ownerDb())).status).toBe(204);
+      expect(objects.has('myapp/_protected/lessons/intro.mp4')).toBe(false);
+      expect((await del('_protected/lessons/intro.mp4', TOK, ownerDb())).status).toBe(404);
     });
   });
 });

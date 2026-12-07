@@ -8,7 +8,7 @@ function envWithPas() {
   const pas = {
     actions: { call: vi.fn(async () => ({ meta: { changes: 1 } })), batch: vi.fn(async () => []) },
     secrets: { get: vi.fn(async () => 'v') },
-    storage: { put: vi.fn(async () => ({ key: 'k', size: 1 })), get: vi.fn(async () => null) },
+    storage: { put: vi.fn(async () => ({ key: 'k', size: 1 })), get: vi.fn(async () => null), signUrl: vi.fn(async () => ({ url: '/v1/apps/demo/media/k?exp=1&sig=ab', expires_at: 1 })) },
     log: vi.fn(async () => true),
     rooms: { publish: vi.fn(async () => ({ delivered: 2 })) },
     apps: { query: vi.fn(async () => ({ rows: [{ id: 'j1' }], meta: {} })) },
@@ -19,6 +19,17 @@ function envWithPas() {
 }
 const envelope = (type: string, extra: Record<string, unknown> = {}) =>
   new Request('https://w/', { method: 'POST', body: JSON.stringify({ v: 1, id: 'e9', app_id: 'demo', type, name: 'sync', attempt: 2, issued_at: 5, payload: { a: 1 }, ...extra }) });
+
+describe('pas.storage.signUrl (#715)', () => {
+  it('binds the key and lifetime to the worker token and the running invocation, never to a caller grant', async () => {
+    const { env, pas } = envWithPas();
+    const p = pasClient(env, { id: 'e1', attempt: 1 });
+    expect(await p.storage.signUrl('lessons/a.mp4', { expiresIn: 120 })).toEqual({ url: '/v1/apps/demo/media/k?exp=1&sig=ab', expires_at: 1 });
+    expect(pas.storage.signUrl).toHaveBeenLastCalledWith('lessons/a.mp4', { expiresIn: 120 }, { token: 'tok', invocation: 'e1:1' });
+    await p.storage.signUrl('lessons/a.mp4');
+    expect(pas.storage.signUrl).toHaveBeenLastCalledWith('lessons/a.mp4', {}, { token: 'tok', invocation: 'e1:1' });
+  });
+});
 
 describe('pas.email (#566)', () => {
   it('binds send, get and identities to the bare ctx, even with a caller grant, over the platform `mail` binding', async () => {

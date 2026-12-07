@@ -7,13 +7,15 @@ import { wrap } from '../lib/route-wrap.js';
 import { holdsReviewRole, parseReviewRoles, recordReviewAccess, REVIEW_CONTENT_TYPES, reviewRoles } from '../lib/review-access.js';
 import { dispatchWebhook } from '../lib/webhook-dispatch.js';
 import { requireVisibleCaller, requireVisibleUser, type AppVisibility } from '../lib/visibility.js';
-import { parseRange } from '../lib/range.js';
+import { objectHeaders, respondWithObject } from '../lib/object-response.js';
+import { isProtectedKey, protectedObjectKey, PROTECTED_PREFIX, verifyPlaybackUrl } from '../lib/playback-url.js';
 import { DEFAULT_REVIEW_RETENTION_DAYS, MAX_REVIEW_RETENTION_DAYS, reviewRetentionDays } from '../lib/review-storage-reaper.js';
 
 /**
  * File storage routes — shared R2 bucket, scoped by app + user.
  *
  * File key format: {appId}/{userId}/{path}
+ * Protected media (#715): {appId}/_protected/{path}, owner-written, read only through a signed playback URL.
  * Users can only read/write files under their own prefix.
  * Public files use a separate prefix: {appId}/_public/{path}
  *
@@ -98,6 +100,7 @@ storageRoutes.put('/apps/:appId/storage/*', wrap(async (c) => {
   let storageKey: string;
   let returnedKey: string;
   let quotaPrefix: string | null = null; // #219: the caller's namespace; null = not counted
+  let isProtected = false; // #715: no URL to hand back: only a signed one reads it
   if (filePath.startsWith('_review/')) {
     user = await requireVisibleUser(c, appId);
     const rest = filePath.slice('_review/'.length);
@@ -114,6 +117,14 @@ storageRoutes.put('/apps/:appId/storage/*', wrap(async (c) => {
     storageKey = `${appId}/_public/u/${user.id}/${rest}`;
     returnedKey = `u/${user.id}/${rest}`;
     quotaPrefix = `${appId}/_public/u/${user.id}/`;
+  } else if (filePath.startsWith(PROTECTED_PREFIX)) {
+    // #715: protected media. App owner only; readable solely through a signed playback URL (GET /media/*).
+    user = await requireAppOwner(c, appId);
+    const rest = filePath.slice(PROTECTED_PREFIX.length);
+    if (!isProtectedKey(rest)) return c.text('protected paths are plain relative paths of [A-Za-z0-9_.-/], with no empty, . or .. segment', 400);
+    storageKey = protectedObjectKey(appId, rest);
+    returnedKey = filePath;
+    isProtected = true;
   } else if (filePath.startsWith('_public/')) {
     user = await requireAppOwner(c, appId);
     storageKey = `${appId}/${filePath}`;
@@ -166,17 +177,10 @@ storageRoutes.put('/apps/:appId/storage/*', wrap(async (c) => {
     key: returnedKey,
     size: body.byteLength,
     contentType,
-    url: `/v1/apps/${appId}/storage/${returnedKey}`,
+    // A protected object has no plain URL: the app's worker signs one (PAS.storage.signUrl, #715).
+    ...(isProtected ? {} : { url: `/v1/apps/${appId}/storage/${returnedKey}` }),
   });
 }));
-
-/**
- * Content types a browser renders as an active document when opened directly:
- * served from the API origin they could run script there (#216). Uploads refuse
- * most of these, but objects stored before a rule (or by another path) are
- * neutralised at read time instead.
- */
-const ACTIVE_DOCUMENT_TYPES = new Set(['image/svg+xml', 'text/html', 'application/xhtml+xml', 'application/xml', 'text/xml']);
 
 /** Download a public file. No auth required. Key: {appId}/_public/{path} */
 storageRoutes.get('/apps/:appId/public/*', async (c) => {
@@ -198,49 +202,40 @@ storageRoutes.get('/apps/:appId/public/*', async (c) => {
   const object = await c.env.STORAGE.get(key);
   if (!object) return c.text('not found', 404);
 
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set('etag', object.httpEtag);
   // #378: never `immutable`: a public key can be overwritten or deleted, and an
   // immutable copy would outlive that for a year. Five minutes, then revalidate.
-  headers.set('cache-control', visibility.mode === 'private' ? 'private, no-store' : 'public, max-age=300');
-  // Never let the browser sniff a user-uploaded blob into an executable type
-  // (e.g. HTML/JS) on the API origin.
-  headers.set('x-content-type-options', 'nosniff');
-  // #216: an active-document type opened directly renders with no script, no
-  // plugins and an opaque origin. <img src> of an SVG is unaffected.
-  const type = (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-  if (ACTIVE_DOCUMENT_TYPES.has(type) || /\.svg$/i.test(filePath)) {
-    headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  const headers = objectHeaders(object, filePath, visibility.mode === 'private' ? 'private, no-store' : 'public, max-age=300');
+  return respondWithObject(c.env.STORAGE, key, object, headers, { range: c.req.header('Range') ?? null, ifRange: c.req.header('If-Range') });
+});
+
+/**
+ * Download a protected object through an expiring, app- and object-bound URL (#715). No session: a `<video>`
+ * or `<track>` element cannot send one, so the signature IS the credential. The platform signs it only for the
+ * app's own worker (`PAS.storage.signUrl`), which verifies who may watch. Objects live at
+ * `{appId}/_protected/<key>`, which no other route serves; the app id and key in the URL are the ones signed,
+ * so a link cannot be pointed at another app, another object, or a longer lifetime. Served with byte ranges
+ * and `private, no-store` (no cache may keep a copy past the link's expiry), and never with a Referer.
+ */
+storageRoutes.get('/apps/:appId/media/*', async (c) => {
+  const appId = c.req.param('appId')!;
+  const key = c.req.path.replace(`/v1/apps/${appId}/media/`, '');
+  const refuse = (status: 401 | 403 | 404, message: string) =>
+    c.text(message, status, { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' });
+
+  const verdict = await verifyPlaybackUrl(c.env, appId, key, c.req.query('exp'), c.req.query('sig'));
+  if (!verdict.ok) {
+    return verdict.reason === 'unsigned' ? refuse(401, 'a signed playback URL is required')
+      : verdict.reason === 'expired' ? refuse(403, 'this playback URL has expired')
+        : refuse(403, 'invalid playback URL');
   }
 
-  // #714: a single byte range, so a browser can seek within media. Everything above
-  // (the visibility gate, cache, nosniff, sandbox) applies to 200, 206 and 416 alike.
-  headers.set('accept-ranges', 'bytes');
-  headers.set('access-control-expose-headers', 'Content-Range, Accept-Ranges');
-  // If-Range: honor the range only while the caller's copy is this exact (strong) version; otherwise the whole object.
-  const ifRange = c.req.header('If-Range');
-  const range = ifRange !== undefined && ifRange.trim() !== object.httpEtag
-    ? { kind: 'none' as const }
-    : parseRange(c.req.header('Range') ?? null, object.size);
+  const objectKey = protectedObjectKey(appId, key);
+  const object = await c.env.STORAGE.get(objectKey);
+  if (!object) return refuse(404, 'not found');
 
-  if (range.kind === 'unsatisfiable') {
-    await object.body?.cancel().catch(() => {});
-    headers.set('content-range', `bytes */${object.size}`);
-    // The answer depends on the Range request header and carries no Vary: no cache may keep it for a plain GET.
-    headers.set('cache-control', 'no-store');
-    return new Response(null, { status: 416, headers });
-  }
-  if (range.kind === 'satisfiable') {
-    const length = range.end - range.start + 1;
-    await object.body?.cancel().catch(() => {});
-    const part = await c.env.STORAGE.get(key, { range: { offset: range.start, length } });
-    if (!part) return c.text('not found', 404);
-    headers.set('content-range', `bytes ${range.start}-${range.end}/${object.size}`);
-    headers.set('content-length', String(length));
-    return new Response(part.body, { status: 206, headers });
-  }
-  return new Response(object.body, { headers });
+  const headers = objectHeaders(object, key, 'private, no-store');
+  headers.set('referrer-policy', 'no-referrer');
+  return respondWithObject(c.env.STORAGE, objectKey, object, headers, { range: c.req.header('Range') ?? null, ifRange: c.req.header('If-Range') });
 });
 
 /** Download a private file. Auth required (reads own files). */
@@ -329,6 +324,12 @@ storageRoutes.delete('/apps/:appId/storage/*', wrap(async (c) => {
     const rest = filePath.slice('_userpub/'.length);
     if (!rest) return c.text('file path required', 400);
     key = `${appId}/_public/u/${user.id}/${rest}`;
+  } else if (filePath.startsWith(PROTECTED_PREFIX)) {
+    // #715: protected media, deleted by the app owner (as an owner-curated _public asset is).
+    await requireAppOwner(c, appId);
+    const rest = filePath.slice(PROTECTED_PREFIX.length);
+    if (!isProtectedKey(rest)) return c.text('protected paths are plain relative paths of [A-Za-z0-9_.-/], with no empty, . or .. segment', 400);
+    key = protectedObjectKey(appId, rest);
   } else if (filePath.startsWith('_public/u/')) {
     await requireAppAccess(c, appId, 'admin');
     key = `${appId}/${filePath}`;

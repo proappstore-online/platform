@@ -427,6 +427,7 @@ Every handler receives the event, plus a `pas` client bound to this invocation:
 | `pas.actions.batch([{ name, params }])` | Runs many actions in one transaction, at most 500 statements and 1 MB. It counts as one `PAS` call. |
 | `pas.secrets.get(name)` | Returns a secret listed in `worker.secrets`, otherwise `null`. |
 | `pas.storage.put(key, body, { contentType? })` / `get(key)` | Reads and writes worker files, at most 10 MB each. |
+| `pas.storage.signUrl(key, { expiresIn? })` | An expiring URL for the protected object `<app>/_protected/<key>` (#715), for a `<video>` or `<track>`. Resolves `{ url, expires_at }`, or `null` when there is no such object. See [Protected media](#protected-media-expiring-playback-urls-715). |
 | `pas.rooms.publish(roomId, data)` | Sends `data` as an event to every client connected to that room of your app, as `system:worker` (#351). Resolves `{ delivered }`. See [Rooms](#rooms-notify-connected-clients). |
 | `pas.email.send(input)` / `get(id)` / `identities()` | Verified app email (#566): send from one of the app's approved, administrator-attested sender addresses; read a send record with its delivery events; list the identities. No `from` is accepted. Resolves `{ id, status, providerId, from, to, createdAt, acceptedAt, errorCode, replayed }` where `accepted` never means delivered. Rejects before any provider call with `<Class>: <code>` (`Forbidden: sender_revoked`, `RateLimited: quota_burst`, `Unavailable: email_not_configured`, ...). Replies and delivery events arrive as `pas.email.*` hook events. Full contract: [Verified app email](./verified-app-email.md). |
 | `pas.apps.query(appId, action, params?)` | Reads another app's **public, read-only** action (#599) with exactly an anonymous HTTP caller's rules (same validation, row limit, response cache and rate limit, counted per target app and calling app). Resolves the raw answer `{ rows, meta }`. Never runs as `system:worker` or a user. Rejects `Forbidden` for anything that is not a public query action of a published, non-private app, with one answer whether or not the action exists; `BadRequest`, `RateLimited` or `Failed` otherwise. Outbound `fetch` to `*.proappstore.online` stays blocked; use this instead. |
@@ -435,6 +436,51 @@ Every handler receives the event, plus a `pas` client bound to this invocation:
 `event` is `{ id, type, name, attempt, issuedAt, payload }`. For a hook it also
 carries `hook: { headers, body }`. `hookBody(payload)` decodes an envelope body
 back to bytes.
+
+### Protected media: expiring playback URLs (#715)
+
+Members-only video and captions must play in a native `<video>` and `<track>`, which cannot send a session,
+and a public storage URL can be fetched by anyone who has the link. Store such files as **protected objects**
+and let the worker hand out an expiring link.
+
+1. **Upload as the app owner** with `storage.upload('_protected/lessons/intro.mp4', file)`. Protected objects
+   live at `<app>/_protected/<path>`: only the app owner can write or delete them, `GET /public/*`, the user's
+   private files and `/files` never serve them, and the upload returns no URL. `<path>` is a plain relative path of
+   `[A-Za-z0-9_.-/]` (at most 512 characters; no empty, `.` or `..` segment). The single-request cap (50 MB)
+   still applies.
+2. **Verify access in your own worker action, then sign.** The platform checks that the call comes from your
+   worker, not who is watching, so check the user first:
+
+   ```ts
+   // inside an http or action handler, after you have confirmed this user may watch the lesson
+   const link = await pas.storage.signUrl('lessons/intro.mp4', { expiresIn: 600 });
+   if (!link) return notFound();            // no such object
+   return json({ src: link.url, expires_at: link.expires_at });
+   ```
+
+   `expiresIn` is whole seconds from 1 to 3600 (default 300); anything else rejects with `BadRequest`, and so does a
+   key with `..`, an empty segment or a `%`. The result is `null` when the object does not exist, so a key cannot be
+   probed through it.
+3. **Play it.** `url` is relative (`/v1/apps/<app>/media/<path>?exp=…&sig=…`): prefix it with
+   `https://api.proappstore.online`, or with `/.pas/api` on the app's own origin (on a private app the host's visibility
+   gate then applies to the request as well). Hand the finished URL to the element:
+   `<video src="…"><track kind="captions" src="…" srclang="en"></video>`. A `<track>` from another origin needs
+   `crossorigin="anonymous"` on the `<video>`.
+
+What the platform enforces on `GET /v1/apps/:appId/media/<path>`:
+
+| Request | Answer |
+|---|---|
+| a valid, live link | `200`, or `206` for a `Range`, exactly as public downloads answer ranges (#714); `Cache-Control: private, no-store`, `Accept-Ranges`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and the sandbox CSP for an active-document type |
+| no `exp` and no `sig` (a session alone does not help) | `401` |
+| expired, or the app, path, expiry or signature changed, or a window longer than one hour | `403` |
+| a valid link to an object that is gone | `404` |
+
+The signature is an HMAC over `['v1', app, path, exp]` with a key derived for this purpose, so a link cannot be
+moved to another app or object, lengthened, or confused with a session. Nothing is stored. A link is a bearer
+credential until it expires: a user you stop admitting keeps a link already issued for at most its lifetime, so
+keep `expiresIn` short and re-sign on each page view. A signed link does not pass through the app's visibility gate
+at serve time, because a media element cannot sign in; access was decided when your worker signed it.
 
 ### Rooms: notify connected clients
 

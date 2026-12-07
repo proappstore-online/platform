@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_BATCH_STATEMENTS, MAX_PAS_CALLS_PER_INVOCATION, SYSTEM_WORKER_USER, WorkerCallError,
   authorizeWorkerCall, queryAsUser, workerActionBatch, workerActionCall, workerLog, workerSecretGet, workerStorageGet,
-  workerStorageKey, workerStoragePut,
+  workerStorageKey, workerStoragePut, workerStorageSignUrl,
 } from './app-worker-calls.js';
 import { AppWorkerApi } from '../rpc/app-worker-api.js';
 import { sha256Hex } from './app-tokens.js';
@@ -265,6 +265,31 @@ describe('secrets, storage and log (#254)', () => {
     for (const bad of ['../x', 'a/../b', '/abs', 'a//b', '', 'x'.repeat(600)]) expect(() => workerStorageKey('t', bad), bad).toThrow(WorkerCallError);
     expect(await code(workerStoragePut(env, 't', 'big.bin', new Uint8Array(10 * 1024 * 1024 + 1)))).toBe('BadRequest');
     expect(await code(workerStoragePut(env, 't', 'x.bin', 42))).toBe('BadRequest');
+  });
+
+  it('storage.signUrl signs only an existing protected object, for the calling app only (#715)', async () => {
+    r2.set('t/_protected/lessons/a.mp4', { bytes: new Uint8Array([1]) });
+    r2.set('other/_protected/lessons/a.mp4', { bytes: new Uint8Array([1]) });
+    const signed = await workerStorageSignUrl(env, 't', 'lessons/a.mp4', { expiresIn: 120 });
+    expect(signed!.url).toMatch(/^\/v1\/apps\/t\/media\/lessons\/a\.mp4\?exp=\d+&sig=[0-9a-f]{64}$/);
+    expect(signed!.expires_at - Math.floor(Date.now() / 1000)).toBeGreaterThan(110);
+    expect((await workerStorageSignUrl(env, 't', 'lessons/a.mp4'))!.url).toContain('/v1/apps/t/media/');
+    // No such object, or only another app's: null, and no URL is handed out to probe with.
+    expect(await workerStorageSignUrl(env, 't', 'lessons/missing.mp4')).toBeNull();
+    expect(await workerStorageSignUrl(env, 'third', 'lessons/a.mp4')).toBeNull();
+    // Worker files and public files are not protected media.
+    r2.set('t/_worker/state.json', { bytes: new Uint8Array([1]) });
+    r2.set('t/_public/logo.png', { bytes: new Uint8Array([1]) });
+    expect(await workerStorageSignUrl(env, 't', 'state.json')).toBeNull();
+    expect(await workerStorageSignUrl(env, 't', '_public/logo.png')).toBeNull();
+  });
+
+  it('storage.signUrl refuses a bad key or lifetime with BadRequest, and a lifetime over one hour', async () => {
+    r2.set('t/_protected/a.mp4', { bytes: new Uint8Array([1]) });
+    for (const bad of ['../x', 'a/../b', '/abs', 'a//b', '', 42, null, 'a%2e%2e/b']) expect(await code(workerStorageSignUrl(env, 't', bad)), String(bad)).toBe('BadRequest');
+    for (const expiresIn of [3601, 0, -1, 1.5, '300', Number.NaN]) {
+      expect(await code(workerStorageSignUrl(env, 't', 'a.mp4', { expiresIn })), String(expiresIn)).toBe('BadRequest');
+    }
   });
 
   it('log writes app_logs as system:worker, category worker, traced to its invocation (#308)', async () => {
