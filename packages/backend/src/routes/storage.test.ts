@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { app } from '../index.js';
 import { testToken, TEST_SK, mockStmt, mockD1, makeEnv as sharedMakeEnv } from '../test-helpers.js';
+import { forgetAppVisibility } from '../lib/visibility.js';
 
 const TOK = await testToken('gh:1');
 const TOK_B = await testToken('gh:2');
@@ -813,5 +814,185 @@ describe('GET /v1/apps/:appId/storage/* — cache headers and isolation (#220)',
     const res = await get('/v1/apps/myapp/storage/_review/u/gh:1/cert.pdf', TOK);
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
+  });
+});
+
+// #714: a single byte range on public downloads, so a browser can seek within media. Synthetic objects only.
+describe('GET /v1/apps/:appId/public/* — byte-range downloads (#714)', () => {
+  /** 100 bytes whose value is their index, so a slice shows exactly which bytes were served. */
+  const BYTES = Uint8Array.from({ length: 100 }, (_, i) => i);
+  const ETAG = '"v1"';
+  const gets: unknown[] = [];
+  const storage = (type = 'video/mp4', exists = true) => makeStorage({
+    get: vi.fn(async (k: string, opts?: { range?: { offset: number; length: number } }) => {
+      gets.push(opts ?? null);
+      if (!exists || k !== 'myapp/_public/clip.mp4') return null;
+      const slice = opts?.range ? BYTES.slice(opts.range.offset, opts.range.offset + opts.range.length) : BYTES;
+      return {
+        size: BYTES.length, body: new Response(slice).body, httpEtag: ETAG,
+        writeHttpMetadata: (h: Headers) => h.set('content-type', type),
+      };
+    }) as unknown as R2Bucket['get'],
+  });
+  const get = (range?: string, extra: Record<string, string> = {}, env = makeEnv({ STORAGE: storage() }), path = 'clip.mp4') =>
+    app.request(`/v1/apps/myapp/public/${path}`, { headers: { ...(range ? { Range: range } : {}), ...extra } }, env);
+  const bytes = async (res: Response) => [...new Uint8Array(await res.arrayBuffer())];
+  const slice = (a: number, b: number) => [...BYTES.slice(a, b + 1)];
+
+  beforeEach(() => { gets.length = 0; forgetAppVisibility(); });
+  afterEach(() => forgetAppVisibility());
+
+  it('serves a partial range as 206 with Content-Range, Content-Length and Accept-Ranges', async () => {
+    const res = await get('bytes=0-9');
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 0-9/100');
+    expect(res.headers.get('content-length')).toBe('10');
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(res.headers.get('content-type')).toBe('video/mp4');
+    expect(await bytes(res)).toEqual(slice(0, 9));
+  });
+
+  it('serves open-ended, suffix and whole-object ranges, clamping past the end', async () => {
+    for (const [header, from, to] of [
+      ['bytes=50-', 50, 99], ['bytes=-10', 90, 99], ['bytes=0-99', 0, 99], ['bytes=90-500', 90, 99], ['bytes=-500', 0, 99], ['BYTES=5-6', 5, 6], ['bytes=99-99', 99, 99],
+    ] as const) {
+      const res = await get(header);
+      expect(res.status, header).toBe(206);
+      expect(res.headers.get('content-range'), header).toBe(`bytes ${from}-${to}/100`);
+      expect(res.headers.get('content-length'), header).toBe(String(to - from + 1));
+      expect(await bytes(res), header).toEqual(slice(from, to));
+    }
+  });
+
+  it('fetches only the requested slice from storage', async () => {
+    await get('bytes=10-19');
+    expect(gets).toContainEqual({ range: { offset: 10, length: 10 } });
+  });
+
+  it('answers a request with no range as before: 200, whole body, Accept-Ranges advertised, no Content-Range', async () => {
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(res.headers.get('content-range')).toBeNull();
+    expect(res.headers.get('etag')).toBe(ETAG);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await bytes(res)).toEqual([...BYTES]);
+  });
+
+  it('ignores a malformed, multi-range, other-unit or inverted Range and serves 200', async () => {
+    for (const header of ['bytes=abc', 'bytes=', 'bytes=-', 'bytes=0-9,20-29', 'items=0-9', 'bytes=9-0', 'bytes=1-2-3', '0-9', 'bytes=a-b']) {
+      const res = await get(header);
+      expect(res.status, header).toBe(200);
+      expect(res.headers.get('content-range'), header).toBeNull();
+      expect((await bytes(res)).length, header).toBe(100);
+    }
+  });
+
+  it('answers an unsatisfiable range with 416 and Content-Range: bytes */size', async () => {
+    for (const header of ['bytes=100-', 'bytes=150-200', 'bytes=-0']) {
+      const res = await get(header);
+      expect(res.status, header).toBe(416);
+      expect(res.headers.get('content-range'), header).toBe('bytes */100');
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(await bytes(res), header).toEqual([]);
+    }
+  });
+
+  it('never lets a cache keep a 416 for a plain GET, and keeps the type and etag', async () => {
+    const res = await get('bytes=100-');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('etag')).toBe(ETAG);
+    expect(res.headers.get('content-type')).toBe('video/mp4');
+  });
+
+  it('honors If-Range only for the current strong etag; otherwise the whole object', async () => {
+    const match = await get('bytes=0-9', { 'If-Range': ETAG });
+    expect(match.status).toBe(206);
+    expect(await bytes(match)).toEqual(slice(0, 9));
+    for (const stale of ['"v0"', `W/${ETAG}`, 'Wed, 21 Oct 2015 07:28:00 GMT']) {
+      const res = await get('bytes=0-9', { 'If-Range': stale });
+      expect(res.status, stale).toBe(200);
+      expect((await bytes(res)).length, stale).toBe(100);
+    }
+  });
+
+  it('keeps nosniff and the active-document sandbox on 200, 206 and 416', async () => {
+    const SANDBOX = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    const svg = makeStorage({
+      get: vi.fn(async (_k: string, opts?: { range?: { offset: number; length: number } }) => ({
+        size: 100, body: new Response(BYTES.slice(0, opts?.range?.length ?? 100)).body, httpEtag: ETAG,
+        writeHttpMetadata: (h: Headers) => h.set('content-type', 'image/svg+xml'),
+      })) as unknown as R2Bucket['get'],
+    });
+    for (const [range, status] of [[undefined, 200], ['bytes=0-9', 206], ['bytes=200-', 416]] as const) {
+      const res = await get(range, {}, makeEnv({ STORAGE: svg }), 'logo.svg');
+      expect(res.status).toBe(status);
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('content-security-policy')).toBe(SANDBOX);
+    }
+    // A raster stays unsandboxed on a partial answer, as on a full one.
+    expect((await get('bytes=0-9')).headers.get('content-security-policy')).toBeNull();
+  });
+
+  it('exposes Content-Range and Accept-Ranges to a cross-origin script', async () => {
+    const res = await get('bytes=0-9');
+    expect(res.headers.get('access-control-expose-headers')).toBe('Content-Range, Accept-Ranges');
+  });
+
+  it('is a 404, not a 416, for a missing object whatever the range', async () => {
+    for (const range of ['bytes=0-9', 'bytes=999-', undefined]) {
+      expect((await get(range, {}, makeEnv({ STORAGE: storage('video/mp4', false) }))).status).toBe(404);
+    }
+  });
+
+  it('is a 404 when the object vanishes between the size lookup and the slice', async () => {
+    let calls = 0;
+    const racing = makeStorage({
+      get: vi.fn(async () => (calls++ === 0
+        ? { size: 100, body: new Response(BYTES).body, httpEtag: ETAG, writeHttpMetadata: (h: Headers) => h.set('content-type', 'video/mp4') }
+        : null)) as unknown as R2Bucket['get'],
+    });
+    expect((await get('bytes=0-9', {}, makeEnv({ STORAGE: racing }))).status).toBe(404);
+  });
+
+  describe('a private app (#259): the gate runs first and the answer stays private', () => {
+    const db = (visibility: { mode: string; roles: string }) => {
+      const stmt = (q: string, args: unknown[] = []) => ({
+        bind: (...a: unknown[]) => stmt(q, a),
+        // The app's creator is gh:1: the owner is on the team (isAppTeam binds appId, userId); anyone else is not.
+        first: async () => (q.includes('app_visibility') ? visibility : q.includes('FROM apps') && args[1] === 'gh:1' ? { 1: 1 } : null),
+        all: async () => ({ results: [] }),
+        run: async () => ({ meta: { changes: 0 } }),
+      });
+      return { prepare: (q: string) => stmt(q) } as unknown as D1Database;
+    };
+    const PRIVATE = { mode: 'private', roles: '[]' };
+
+    it('serves the owner a 206 that is private, no-store', async () => {
+      const res = await get('bytes=0-9', { Authorization: `Bearer ${TOK}` }, makeEnv({ STORAGE: storage(), DB: db(PRIVATE) }));
+      expect(res.status).toBe(206);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('content-range')).toBe('bytes 0-9/100');
+    });
+
+    it('refuses a caller the gate refuses exactly as it does without a range: no size, no range, no bytes', async () => {
+      const env = () => makeEnv({ STORAGE: storage(), DB: db(PRIVATE) });
+      for (const auth of [{}, { Authorization: `Bearer ${OUTSIDER}` }]) {
+        forgetAppVisibility();
+        const plain = await get(undefined, auth, env());
+        forgetAppVisibility();
+        const ranged = await get('bytes=0-9', auth, env());
+        forgetAppVisibility();
+        const unsat = await get('bytes=500-', auth, env());
+        expect([ranged.status, unsat.status]).toEqual([plain.status, plain.status]);
+        expect([401, 403]).toContain(plain.status);
+        for (const r of [ranged, unsat]) {
+          expect(r.headers.get('content-range')).toBeNull();
+          expect(r.headers.get('accept-ranges')).toBeNull();
+          expect(await r.text()).toBe(await plain.clone().text());
+        }
+      }
+      expect(gets).toHaveLength(0); // storage was never touched for a refused caller
+    });
   });
 });

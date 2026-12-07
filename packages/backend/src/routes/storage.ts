@@ -7,6 +7,7 @@ import { wrap } from '../lib/route-wrap.js';
 import { holdsReviewRole, parseReviewRoles, recordReviewAccess, REVIEW_CONTENT_TYPES, reviewRoles } from '../lib/review-access.js';
 import { dispatchWebhook } from '../lib/webhook-dispatch.js';
 import { requireVisibleCaller, requireVisibleUser, type AppVisibility } from '../lib/visibility.js';
+import { parseRange } from '../lib/range.js';
 import { DEFAULT_REVIEW_RETENTION_DAYS, MAX_REVIEW_RETENTION_DAYS, reviewRetentionDays } from '../lib/review-storage-reaper.js';
 
 /**
@@ -211,6 +212,33 @@ storageRoutes.get('/apps/:appId/public/*', async (c) => {
   const type = (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   if (ACTIVE_DOCUMENT_TYPES.has(type) || /\.svg$/i.test(filePath)) {
     headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  }
+
+  // #714: a single byte range, so a browser can seek within media. Everything above
+  // (the visibility gate, cache, nosniff, sandbox) applies to 200, 206 and 416 alike.
+  headers.set('accept-ranges', 'bytes');
+  headers.set('access-control-expose-headers', 'Content-Range, Accept-Ranges');
+  // If-Range: honor the range only while the caller's copy is this exact (strong) version; otherwise the whole object.
+  const ifRange = c.req.header('If-Range');
+  const range = ifRange !== undefined && ifRange.trim() !== object.httpEtag
+    ? { kind: 'none' as const }
+    : parseRange(c.req.header('Range') ?? null, object.size);
+
+  if (range.kind === 'unsatisfiable') {
+    await object.body?.cancel().catch(() => {});
+    headers.set('content-range', `bytes */${object.size}`);
+    // The answer depends on the Range request header and carries no Vary: no cache may keep it for a plain GET.
+    headers.set('cache-control', 'no-store');
+    return new Response(null, { status: 416, headers });
+  }
+  if (range.kind === 'satisfiable') {
+    const length = range.end - range.start + 1;
+    await object.body?.cancel().catch(() => {});
+    const part = await c.env.STORAGE.get(key, { range: { offset: range.start, length } });
+    if (!part) return c.text('not found', 404);
+    headers.set('content-range', `bytes ${range.start}-${range.end}/${object.size}`);
+    headers.set('content-length', String(length));
+    return new Response(part.body, { status: 206, headers });
   }
   return new Response(object.body, { headers });
 });
