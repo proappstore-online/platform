@@ -93,7 +93,7 @@ These are quotas, not browser blocks. The SDK reports a limit as an error.
 
 | Service | Limit |
 |---|---|
-| Storage (`app.storage`) | 50 MB per file, 1,000 files per namespace |
+| Storage (`app.storage`) | 50 MB per file in one request; up to 200,000,000 bytes with `storage.uploadLarge()` (resumable 10 MiB parts, #716). 1,000 files per namespace either way |
 | KV (`app.kv`) | 64 KB per value, 1,000 keys and 10 MB per user |
 | Counters (`app.counters`) | 1,000 per app, key ≤ 128 chars, increment ≤ 1,000 |
 | Rooms (`app.rooms`, WebSocket) | 32 peers per room, 4 KB per message, 100 messages/s |

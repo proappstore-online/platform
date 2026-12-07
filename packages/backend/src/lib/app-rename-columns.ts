@@ -27,6 +27,7 @@ interface AppIdColumn {
 }
 
 const APPEND_ONLY = 'append-only history: a BEFORE UPDATE trigger refuses every update, and the row keeps the ID it was written under';
+const IN_FLIGHT = 'transient in-flight multipart upload (#716, 24 h): a rename leaves it addressed to the old ID, so it is abandoned and expires';
 const keep = (table: string, column: string, reason: string): AppIdColumn => ({ table, column, kind: 'keep', reason });
 
 export const APP_ID_COLUMNS: readonly AppIdColumn[] = [
@@ -161,6 +162,10 @@ export const APP_ID_COLUMNS: readonly AppIdColumn[] = [
   { table: 'scheduled_action_state', column: 'app_id', kind: 'id' },
   { table: 'sms_usage', column: 'app_id', kind: 'id' },
   { table: 'storage_review_access', column: 'app_id', kind: 'id' },
+  keep('storage_multipart_parts', 'app_id', IN_FLIGHT),
+  keep('storage_multipart_uploads', 'app_id', IN_FLIGHT),
+  keep('storage_multipart_uploads', 'quota_prefix', IN_FLIGHT),
+  keep('storage_multipart_uploads', 'storage_key', IN_FLIGHT),
   { table: 'submissions', column: 'app_id', kind: 'id' },
   { table: 'submissions', column: 'repo_url', kind: 'url' },
   { table: 'team_invites', column: 'app_id', kind: 'id' },

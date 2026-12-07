@@ -20,6 +20,7 @@ import { fillChargeFees } from './lib/billing-ledger.js';
 import { sweepEntitlements } from './lib/entitlement-sweep.js';
 import { licenseRoutes } from './routes/license.js';
 import { storageRoutes } from './routes/storage.js';
+import { storageMultipartRoutes, reapMultipartUploads } from './routes/storage-multipart.js';
 import { dataImportRoutes } from './routes/data-import.js';
 import { mapsRoutes } from './routes/maps.js';
 import { provisionRoutes } from './routes/provision.js';
@@ -359,6 +360,7 @@ v1.route('/', appBillingRoutes); // #507: checkout for an app's own products
 v1.route('/', appBillingAccountRoutes); // #509: a buyer's own purchases, the portal, the owner's ledger, the enable flag
 v1.route('/', licenseRoutes);
 v1.route('/', storageRoutes);
+v1.route('/', storageMultipartRoutes);
 v1.route('/', dataImportRoutes); // #515: owner bulk import of existing data into D1
 v1.route('/', mapsRoutes);
 v1.route('/', provisionRoutes);
@@ -503,6 +505,8 @@ export default {
     // #307: once a day, delete review uploads older than the app's retention (default 30 days).
     if (new Date(tickAt).getUTCHours() === 3 && new Date(tickAt).getUTCMinutes() === 45) {
       ctx.waitUntil(reapReviewUploads(env, tickAt).catch((e) => console.error(`[review-retention] run failed: ${(e as Error).message}`)));
+      // #716: multipart uploads nobody finished are aborted; finished ones are forgotten after a week.
+      ctx.waitUntil(reapMultipartUploads(env, tickAt).catch((e) => console.error(`[multipart-reaper] run failed: ${(e as Error).message}`)));
       // #374: provisioning plans are kept a day past expiry, then deleted.
       ctx.waitUntil(pruneProvisioningPlans(env.DB, tickAt).catch((e) => console.error(`[provisioning-plans] prune failed: ${(e as Error).message}`)));
       // #393: browser source maps past their 30-day window — bundle deleted, release kept as an `expired` tombstone.

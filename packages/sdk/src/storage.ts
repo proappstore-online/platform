@@ -13,6 +13,30 @@ interface UploadResult {
   url: string;
 }
 
+/** Options for {@link Storage.uploadLarge}. */
+interface LargeUploadOptions {
+  contentType?: string;
+  /**
+   * Identifies this write. Keep it (e.g. in sessionStorage) and pass it again to resume after a reload: parts
+   * already uploaded are skipped, and finishing twice returns the same result. Defaults to a fresh random id.
+   */
+  writeId?: string;
+  /** Called after each part with the bytes confirmed uploaded so far. */
+  onProgress?: (uploaded: number, total: number) => void;
+  signal?: AbortSignal;
+  /** Tries per request before giving up (default 3). */
+  retries?: number;
+}
+
+interface UploadState {
+  writeId: string;
+  state: 'open' | 'completed' | 'aborted';
+  size: number;
+  partSize: number;
+  partCount: number;
+  parts: { partNumber: number; size: number }[];
+}
+
 interface FileInfo {
   key: string;
   size: number;
@@ -57,6 +81,72 @@ export class Storage {
     }
 
     return (await response.json()) as UploadResult;
+  }
+
+  /**
+   * Upload a large file (up to 200,000,000 bytes) in 10 MiB parts, resumable. Same paths as upload(): private,
+   * `_userpub/…` or owner-only `_public/…`. `upload()` stays the right call under 50 MB.
+   * A failed part is retried; if the page reloads, call again with the same `writeId` and only the missing
+   * parts are sent. Safe to repeat after a lost final response: the result is the same and nothing is stored twice.
+   */
+  async uploadLarge(path: string, data: Blob, options: LargeUploadOptions = {}): Promise<UploadResult & { writeId: string }> {
+    const writeId = options.writeId ?? crypto.randomUUID();
+    const base = `${this.apiBase}/v1/apps/${encodeURIComponent(this.appId)}/storage-uploads`;
+    const retries = Math.max(1, options.retries ?? 3);
+    const call = async (url: string, init: RequestInit): Promise<Response> => {
+      let last: unknown;
+      for (let attempt = 1; attempt <= retries; attempt++) {
+        if (options.signal?.aborted) throw new Error('Upload aborted.');
+        try {
+          const res = await this.auth.authenticatedFetch(url, options.signal ? { ...init, signal: options.signal } : init);
+          if (res.status === 401) { this.auth.handleUnauthorized(); throw new Error('Not signed in.'); }
+          if (res.status < 500 && res.status !== 429) return res;
+          last = new Error(`storage.uploadLarge failed (${res.status}): ${await res.text()}`);
+        } catch (e) {
+          if (options.signal?.aborted || (e as Error).message === 'Not signed in.') throw e;
+          last = e;
+        }
+        if (attempt < retries) await new Promise((r) => setTimeout(r, 250 * 2 ** attempt));
+      }
+      throw last;
+    };
+    const fail = async (what: string, res: Response): Promise<never> => { throw new Error(`storage.uploadLarge ${what} failed (${res.status}): ${await res.text()}`); };
+
+    const init = await call(base, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ writeId, path, size: data.size, contentType: options.contentType || data.type || 'application/octet-stream' }),
+    });
+    if (!init.ok) return fail('start', init);
+    const state = (await init.json()) as UploadState;
+    if (state.state === 'completed') {
+      const done = await call(`${base}/${writeId}/complete`, { method: 'POST' });
+      if (!done.ok) return fail('complete', done);
+      return (await done.json()) as UploadResult & { writeId: string };
+    }
+
+    const have = new Set(state.parts.map((p) => p.partNumber));
+    let uploaded = state.parts.reduce((n, p) => n + p.size, 0);
+    options.onProgress?.(uploaded, data.size);
+    for (let n = 1; n <= state.partCount; n++) {
+      if (have.has(n)) continue;
+      const chunk = data.slice((n - 1) * state.partSize, Math.min(n * state.partSize, data.size));
+      const res = await call(`${base}/${writeId}/parts/${n}`, { method: 'PUT', body: chunk });
+      if (!res.ok) return fail(`part ${n}`, res);
+      uploaded += chunk.size;
+      options.onProgress?.(uploaded, data.size);
+    }
+    const done = await call(`${base}/${writeId}/complete`, { method: 'POST' });
+    if (!done.ok) return fail('complete', done);
+    return (await done.json()) as UploadResult & { writeId: string };
+  }
+
+  /** Abandon a large upload started with uploadLarge(), freeing its file slot. Repeating it is harmless. */
+  async abortLargeUpload(writeId: string): Promise<void> {
+    const res = await this.auth.authenticatedFetch(`${this.apiBase}/v1/apps/${encodeURIComponent(this.appId)}/storage-uploads/${writeId}`, { method: 'DELETE' });
+    if (res.status === 401) { this.auth.handleUnauthorized(); throw new Error('Not signed in.'); }
+    if (res.status === 404) return;
+    if (!res.ok) throw new Error(`storage.abortLargeUpload failed (${res.status}): ${await res.text()}`);
   }
 
   /** Download a file. Returns the Response (use .blob(), .arrayBuffer(), etc.). */

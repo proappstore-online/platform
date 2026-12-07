@@ -286,6 +286,7 @@ export const GATE_CLASSIFICATION: Readonly<Record<string, GateEntry>> = {
   'packages/backend/src/routes/sms.ts': live('creator_id !== user.id decides who may send app SMS'),
   'packages/backend/src/routes/sourcemaps.ts': live(OWNER_ONLY),
   'packages/backend/src/routes/storage.ts': live('requireAppOwner / requireAppAccess admin|viewer'),
+  'packages/backend/src/routes/storage-multipart.ts': live('requireAppOwner for _public/ uploads; otherwise only the caller own uploads'),
   'packages/backend/src/routes/submissions-helpers.ts': hist('row mapping of submissions.creator_id'),
   'packages/backend/src/routes/submissions-review.ts': prov('provisions on behalf of the submission creator'),
   'packages/backend/src/routes/submissions.ts': pers('a submission belongs to the user who filed it'),
