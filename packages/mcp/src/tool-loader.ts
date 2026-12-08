@@ -1,5 +1,5 @@
 import { text, type Text } from "./text-result.js";
-import { appToolAnnotations, appToolReads } from "./tool-metadata.js";
+import { APP_GUIDE_TOOL, appToolAnnotations, appToolReads } from "./tool-metadata.js";
 /**
  * Load app tools from the platform API and register them on the MCP server.
  *
@@ -23,7 +23,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { gateMutation, type SafetyEnv } from './safety.js';
 import { errText } from './errors.js';
-import { invalidateGuideCache } from './app-guide.js';
+import { fetchAppGuide, guideToolResult, invalidateGuideCache, PROMPT_ARG_SHAPE } from './app-guide.js';
 
 interface ToolParam {
   type: string;
@@ -470,6 +470,28 @@ export function registerAppDiscoveryTools(
   env: SafetyEnv,
 ): void {
   registerDiscoveryPair(server, getUserContext, api, apiBase, env);
+  registerSharedAppGuide(server, getUserContext, api, apiBase);
+}
+
+/**
+ * `get_app_instructions(app_id, prompt?, arguments?)` (#721): the app-scoped tool of that name
+ * (#720), reached from the shared endpoint. Same fetch and rendering as the scoped session; a
+ * private app's guide is asked for as the caller, so it is visible to whoever `list_app_tools` lists it to.
+ * Read-only annotations come from READS in tool-metadata.
+ */
+function registerSharedAppGuide(server: McpServer, getUserContext: UserContext, api: Fetcher, apiBase: string): void {
+  server.tool(
+    'get_app_instructions', // literal: server-json.test scans for it; same name as APP_GUIDE_TOOL
+    "Call this FIRST for an app you reach through call_app_tool: how to operate it. With only app_id it returns the app's own instructions and the list of its prompts. " +
+      "Then call it again with `prompt` set to a prompt name (and `arguments` for that prompt's declared arguments) to get that prompt's text. An app that ships no guide returns a notice.",
+    { app_id: z.string().describe("The app id, e.g. 'cv'."), ...PROMPT_ARG_SHAPE },
+    async ({ app_id, prompt, arguments: args }) => {
+      if (!APP_ID_RE.test(app_id)) return errText(`Error: invalid app_id "${app_id}".`);
+      const guide = await fetchAppGuide(api, apiBase, app_id, getUserContext().token);
+      if (!guide) return { content: [{ type: 'text' as const, text: `${app_id} ships no instructions or prompts (or does not exist).` }] };
+      return guideToolResult(guide, prompt, args);
+    },
+  );
 }
 
 /** What a scoped discovery pair knows about its app (#117): fixed id, and the split it should explain. */
@@ -502,7 +524,7 @@ function registerDiscoveryPair(
     : "One app's registered data tools (its mcp.json), as the platform sees them: name, reads or writes, auth or public, description — and each tool's params with include_params. Never SQL. From the shared /mcp endpoint this is how you find what an app exposes; call one with call_app_tool, or connect to /mcp/apps/<app_id> to have them registered directly. An empty list means the app has no registered tools or does not exist.";
   const callDescription = scope
     ? `Call any of this app's (${scope.appId}) ${scope.total} registered data tools by name — including the ${scope.total - scope.core} not pre-loaded on this session — through the platform action executor, exactly as a pre-loaded tool runs: the executor enforces requires_auth and the manifest's platform / app roles, validates params against the manifest, and scopes rows in the tool's SQL. Query tools return rows; execute and batch tools mutate app data, are audited, and are refused in read-only mode. Runs as the connected account. Use list_app_tools first to see names and params.`
-    : "Call one app's registered data tool through the platform action executor, exactly as the app's own /mcp/apps/<app_id> endpoint and the browser SDK do: the executor enforces requires_auth and the manifest's platform / app roles, validates params against the manifest, and scopes rows in the tool's SQL. Query tools return rows; execute and batch tools mutate app data, are audited, and are refused in read-only mode. Runs as the connected account. Use list_app_tools first to see names and params.";
+    : "Call one app's registered data tool through the platform action executor, exactly as the app's own /mcp/apps/<app_id> endpoint and the browser SDK do: the executor enforces requires_auth and the manifest's platform / app roles, validates params against the manifest, and scopes rows in the tool's SQL. Query tools return rows; execute and batch tools mutate app data, are audited, and are refused in read-only mode. Runs as the connected account. Use list_app_tools first to see names and params. If the app ships instructions (list_app_tools says so on its first line), call get_app_instructions(app_id) first and follow them.";
 
   const listShape: z.ZodRawShape = {
     ...appIdArg,
@@ -529,8 +551,11 @@ function registerDiscoveryPair(
         return { content: [{ type: 'text' as const, text: `# ${id}: 0 of ${tools.length} tool(s) match "${filter}". Try a shorter filter, or omit it to list all ${tools.length}.` }] };
       }
       const lines = matched.map((t) => describeTool(t, include_params === true));
+      // #721: an app that ships a guide says so first, so a caller on this surface reads it before calling anything.
+      const guide = await fetchAppGuide(api, apiBase, id, getUserContext().token);
+      const pointer = guide ? `This app ships instructions: call ${scope ? `${APP_GUIDE_TOOL}()` : `${APP_GUIDE_TOOL}({ app_id: "${id}" })`} first.\n\n` : '';
       const head = needle ? `# ${id}: ${matched.length} of ${tools.length} tool(s) matching "${filter}"` : `# ${id}: ${tools.length} tool(s)`;
-      return { content: [{ type: 'text' as const, text: `${head}\n\n${lines.join('\n')}\n\nCall one with ${call}.` }] };
+      return { content: [{ type: 'text' as const, text: `${pointer}${head}\n\n${lines.join('\n')}\n\nCall one with ${call}.` }] };
     },
   );
 

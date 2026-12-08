@@ -101,18 +101,23 @@ export function registerAppGuide(server: McpServer, guide: AppGuide, appId: stri
     APP_GUIDE_TOOL,
     `Call this FIRST: how to operate ${appId}. With no arguments it returns the app's own instructions and the list of its prompts. ` +
       'Then call it again with `prompt` set to a prompt name (and `arguments` for that prompt\'s declared arguments) to get that prompt\'s text, exactly as prompts/get would return it.',
-    {
-      prompt: z.string().optional().describe('Name of one prompt from the list; returns its rendered text.'),
-      arguments: z.record(z.string()).optional().describe("Values for that prompt's declared arguments, by name."),
-    },
+    PROMPT_ARG_SHAPE,
     APP_GUIDE_TOOL_ANNOTATIONS,
-    async ({ prompt: name, arguments: args }) => {
-      if (name === undefined) return text(renderGuideText(guide));
-      const found = guide.prompts.find((p) => p.name === name);
-      if (!found) return text(`Unknown prompt "${name}". Prompts: ${guide.prompts.map((p) => p.name).join(', ') || '(none)'}`, true);
-      const missing = (found.arguments ?? []).filter((a) => a.required && !args?.[a.name]).map((a) => a.name);
-      if (missing.length) return text(`Prompt "${name}" needs argument(s): ${missing.join(', ')}`, true);
-      return text(renderPrompt(found, args).messages.map((m) => m.content.text).join('\n\n'));
-    },
+    async ({ prompt: name, arguments: args }) => guideToolResult(guide, name, args),
   );
+}
+
+export const PROMPT_ARG_SHAPE = {
+  prompt: z.string().optional().describe('Name of one prompt from the list; returns its rendered text.'),
+  arguments: z.record(z.string()).optional().describe("Values for that prompt's declared arguments, by name."),
+};
+
+/** What `get_app_instructions` returns, on an app-scoped session and on the shared `/mcp` alike. */
+export function guideToolResult(guide: AppGuide, name?: string, args?: Record<string, string>) {
+  if (name === undefined) return text(renderGuideText(guide));
+  const found = guide.prompts.find((p) => p.name === name);
+  if (!found) return text(`Unknown prompt "${name}". Prompts: ${guide.prompts.map((p) => p.name).join(', ') || '(none)'}`, true);
+  const missing = (found.arguments ?? []).filter((a) => a.required && !args?.[a.name]).map((a) => a.name);
+  if (missing.length) return text(`Prompt "${name}" needs argument(s): ${missing.join(', ')}`, true);
+  return text(renderPrompt(found, args).messages.map((m) => m.content.text).join('\n\n'));
 }

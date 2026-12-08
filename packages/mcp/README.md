@@ -126,6 +126,7 @@ authorization, approval boundaries, and authenticated E2E verification.
 | Tool | Description |
 |---|---|
 | `list_app_tools` | One app's registered tools (names, reads/writes, descriptions; params on request). |
+| `get_app_instructions` | An app's own instructions and prompts (read-only); call first when `list_app_tools` says the app ships a guide. |
 | `call_app_tool` | Call one app's registered tool through the platform action executor (mutations audited; refused in read-only mode). |
 
 An app's registered actions (`mcp.json`) are reached from the shared endpoint

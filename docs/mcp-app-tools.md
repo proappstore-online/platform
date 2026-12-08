@@ -85,8 +85,9 @@ your app repo                 platform backend              platform MCP server
    manifest, a resident core plus discovery for a large one (see
    [Large manifests](#large-manifests-progressive-disclosure)). The shared
    `/mcp` endpoint does not register app tools. It offers
-   `list_app_tools(app_id)` and `call_app_tool(app_id, tool, params)` to reach
-   any app's tools without loading them all.
+   `list_app_tools(app_id)`, `call_app_tool(app_id, tool, params)` and
+   `get_app_instructions(app_id)` to reach any app's tools and its own
+   instructions without loading them all.
 4. When called, the MCP server sends the request to the platform action
    executor (`/v1/apps/:appId/actions/:name`) with the caller's session. The
    platform validates auth, checks role metadata, injects magic params, and
@@ -1630,6 +1631,14 @@ On `/mcp/apps/<app-id>` the session then serves:
   so a tool-only client (a ChatGPT-style connector) can reach every prompt: call it first, then fetch a prompt
   by name. An unknown prompt or a missing required argument is an error result. The name is reserved on an
   app that ships a guide: an app tool of that name is skipped (and logged), as for `whoami`.
+
+On the shared `/mcp` endpoint the same guide is reached with **`get_app_instructions(app_id, prompt?, arguments?)`**
+(read-only; one tool for every app, so the shared tool count is unchanged by how many apps exist). It uses the same
+`GET /v1/apps/:appId/agent-guide` fetch and the same prompt rendering as the app-scoped tool, so the text is identical;
+a private app's guide is read as the caller, so it is shown to exactly the callers `list_app_tools` lists the app to.
+When the app has a guide, `list_app_tools(app_id)` output starts with a line telling the caller to call
+`get_app_instructions({ app_id })` first, and the `call_app_tool` description says the same. An app without a guide gets
+no pointer, and `get_app_instructions` answers that it ships none.
 
 An app with neither field behaves exactly as before: no `instructions`, no prompts, no extra tool. The
 platform reads the guide from `GET /v1/apps/:appId/agent-guide` (public like the tool list; a private app

@@ -64,6 +64,10 @@
       "description": "One app's registered tools (names, reads/writes, descriptions; params on request)."
     },
     {
+      "name": "get_app_instructions",
+      "description": "An app's own instructions and prompts (read-only); call first for an app reached through call_app_tool."
+    },
+    {
       "name": "call_app_tool",
       "description": "Call one app's registered tool through the platform action executor (mutations audited; refused in read-only mode)."
     },
@@ -502,6 +506,7 @@
         ],
         "app tools": [
           "list_app_tools",
+          "get_app_instructions",
           "call_app_tool"
         ],
         "project": [

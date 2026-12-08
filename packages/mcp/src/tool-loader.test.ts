@@ -5,6 +5,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 // Focus on fetchTools caching and the executeToolCall flow.
 
 // Re-export internals for testing by importing the module and inspecting behavior.
+import { invalidateGuideCache, renderGuideText } from './app-guide.js';
 import { CORE_TOOL_MAX, TOOL_CACHE_TTL_MS, TOOL_LIST_MAX_AGE_MS, checkPlatformRoles, executeToolCall, fetchTools, fetchVisibleTools, invalidateCache, measureToolsListBytes, PROGRESSIVE_DISCLOSURE_THRESHOLD_BYTES, registerAppDiscoveryTools, registerAppTools, registerAppToolsProgressive, selectCoreTools, type AppTool } from './tool-loader.js';
 
 // The loader now calls the API over a service binding (Fetcher). Delegate to
@@ -470,9 +471,53 @@ describe('registerAppDiscoveryTools — list_app_tools / call_app_tool on the sh
   };
   const listing = () => new Response(JSON.stringify({ tools: crmTools }), { status: 200 });
 
-  it('registers exactly the two discovery tools', () => {
+  it('registers exactly the discovery tools and get_app_instructions', () => {
     const h = setup();
-    expect([...h.keys()].sort()).toEqual(['call_app_tool', 'list_app_tools']);
+    expect([...h.keys()].sort()).toEqual(['call_app_tool', 'get_app_instructions', 'list_app_tools']);
+  });
+
+  describe('app guide (#721)', () => {
+    const guide = { instructions: '# Operate cv\nCall get_profile first.', prompts: [{ name: 'tailor', description: 'Tailor', body: 'Tailor for {{role}}.', arguments: [{ name: 'role', required: true }] }] };
+    const withGuide = (guideRes: () => Response) => {
+      globalThis.fetch = vi.fn().mockImplementation((url: string) => Promise.resolve(String(url).endsWith('/agent-guide') ? guideRes() : listing()));
+    };
+    afterEach(() => invalidateGuideCache());
+
+    it('list_app_tools starts with a pointer to get_app_instructions when the app ships a guide, and is unchanged otherwise', async () => {
+      withGuide(() => new Response(JSON.stringify(guide), { status: 200 }));
+      const text = (await setup().get('list_app_tools')!({ app_id: 'crm' })).content[0].text;
+      expect(text.startsWith('This app ships instructions: call get_app_instructions({ app_id: "crm" }) first.\n\n# crm: 4 tool(s)')).toBe(true);
+      invalidateGuideCache();
+      withGuide(() => new Response(JSON.stringify({ instructions: null, prompts: [] }), { status: 200 }));
+      expect((await setup().get('list_app_tools')!({ app_id: 'crm' })).content[0].text.startsWith('# crm: 4 tool(s)')).toBe(true);
+    });
+
+    it('get_app_instructions returns the instructions, then a rendered prompt, through the shared fetch', async () => {
+      withGuide(() => new Response(JSON.stringify(guide), { status: 200 }));
+      const call = setup().get('get_app_instructions')! as (a: Record<string, unknown>) => Promise<{ content: { text: string }[]; isError?: boolean }>;
+      const first = (await call({ app_id: 'cv' })).content[0].text;
+      expect(first).toBe(renderGuideText(guide));
+      expect((await call({ app_id: 'cv', prompt: 'tailor', arguments: { role: 'Chef' } })).content[0].text).toBe('Tailor for Chef.');
+      expect(await call({ app_id: 'cv', prompt: 'tailor' })).toMatchObject({ isError: true });
+      expect(await call({ app_id: 'cv', prompt: 'nope' })).toMatchObject({ isError: true });
+      expect(await call({ app_id: 'Bad Id!' })).toMatchObject({ isError: true });
+    });
+
+    it('get_app_instructions says so for an app without a guide, and asks as the caller for a private one', async () => {
+      withGuide(() => new Response('{}', { status: 200 }));
+      expect((await setup().get('get_app_instructions')!({ app_id: 'crm' })).content[0].text).toContain('ships no instructions');
+      invalidateGuideCache();
+      globalThis.fetch = vi.fn().mockImplementation((_u: string, init?: RequestInit) =>
+        Promise.resolve(new Headers(init?.headers).get('Authorization') ? new Response(JSON.stringify(guide), { status: 200 }) : new Response('no', { status: 403 })));
+      expect((await setup().get('get_app_instructions')!({ app_id: 'diary' })).content[0].text).toContain('Operate cv');
+    });
+
+    it('the call_app_tool description points at get_app_instructions', () => {
+      const descriptions: Record<string, string> = {};
+      const server = { tool: (name: string, d: string) => { descriptions[name] = d; } };
+      registerAppDiscoveryTools(server as never, () => ({ userId: 'u1', token: 't', roles: [] }), api, 'https://api.test', {});
+      expect(descriptions.call_app_tool).toContain('get_app_instructions(app_id)');
+    });
   });
 
   it('list_app_tools reads the per-app route and never outputs sql; params only on request', async () => {
