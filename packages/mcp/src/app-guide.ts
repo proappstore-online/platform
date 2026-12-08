@@ -78,6 +78,11 @@ function fillPrompt(p: AppPrompt, args: Record<string, string | undefined>): str
   return p.body.replace(/\{\{\s*([a-z][a-z0-9_]*)\s*\}\}/g, (_m, name: string) => args[name] ?? '');
 }
 
+/** What `prompts/get` returns for a prompt; `get_app_instructions` serves the same text from this one function. */
+function renderPrompt(p: AppPrompt, args: Record<string, string | undefined> = {}) {
+  return { messages: [{ role: 'user' as const, content: { type: 'text' as const, text: fillPrompt(p, args) } }] };
+}
+
 /** Register the app's prompts and the read-only fallback tool. Call only when the app has a guide. */
 export function registerAppGuide(server: McpServer, guide: AppGuide, appId: string): void {
   for (const prompt of guide.prompts) {
@@ -89,16 +94,25 @@ export function registerAppGuide(server: McpServer, guide: AppGuide, appId: stri
     server.registerPrompt(
       prompt.name,
       { description: prompt.description, ...(prompt.arguments?.length ? { argsSchema } : {}) },
-      ((args: Record<string, string | undefined> = {}) => ({
-        messages: [{ role: 'user' as const, content: { type: 'text' as const, text: fillPrompt(prompt, args) } }],
-      })) as never,
+      ((args?: Record<string, string | undefined>) => renderPrompt(prompt, args)) as never,
     );
   }
   server.tool(
     APP_GUIDE_TOOL,
-    `How to operate ${appId}: the app's own instructions and the list of its prompts. Call this first if your client does not show server instructions.`,
-    {},
+    `Call this FIRST: how to operate ${appId}. With no arguments it returns the app's own instructions and the list of its prompts. ` +
+      'Then call it again with `prompt` set to a prompt name (and `arguments` for that prompt\'s declared arguments) to get that prompt\'s text, exactly as prompts/get would return it.',
+    {
+      prompt: z.string().optional().describe('Name of one prompt from the list; returns its rendered text.'),
+      arguments: z.record(z.string()).optional().describe("Values for that prompt's declared arguments, by name."),
+    },
     APP_GUIDE_TOOL_ANNOTATIONS,
-    async () => text(renderGuideText(guide)),
+    async ({ prompt: name, arguments: args }) => {
+      if (name === undefined) return text(renderGuideText(guide));
+      const found = guide.prompts.find((p) => p.name === name);
+      if (!found) return text(`Unknown prompt "${name}". Prompts: ${guide.prompts.map((p) => p.name).join(', ') || '(none)'}`, true);
+      const missing = (found.arguments ?? []).filter((a) => a.required && !args?.[a.name]).map((a) => a.name);
+      if (missing.length) return text(`Prompt "${name}" needs argument(s): ${missing.join(', ')}`, true);
+      return text(renderPrompt(found, args).messages.map((m) => m.content.text).join('\n\n'));
+    },
   );
 }

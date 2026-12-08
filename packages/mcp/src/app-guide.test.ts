@@ -61,6 +61,22 @@ describe('the app guide on the MCP surface (#720)', () => {
     expect(out).toContain('- plain: No arguments');
   });
 
+  it('get_app_instructions returns a prompt body exactly as prompts/get does, filled in one pass', async () => {
+    const client = await connect(guide);
+    const call = async (args: Record<string, unknown>) => {
+      const r = await client.callTool({ name: APP_GUIDE_TOOL, arguments: args });
+      return { text: (r.content as unknown as { text: string }[])[0]!.text, isError: r.isError };
+    };
+    for (const args of [{ role: "Chef" }, { role: "{{note}}", note: "X" }] as Record<string, string>[]) {
+      const viaPrompt = (await client.getPrompt({ name: 'tailor', arguments: args })).messages[0]!.content as { text: string };
+      expect((await call({ prompt: 'tailor', arguments: args })).text).toBe(viaPrompt.text);
+    }
+    expect((await call({ prompt: 'plain' })).text).toBe('Just do it.');
+    expect(await call({ prompt: 'tailor' })).toMatchObject({ isError: true });
+    expect(await call({ prompt: 'nope' })).toMatchObject({ isError: true });
+    expect((await call({})).text).toBe(renderGuideText(guide));
+  });
+
   it('an app without a guide has no instructions, prompts or fallback tool', async () => {
     const client = await connect(null);
     expect(client.getInstructions()).toBeUndefined();

@@ -1623,8 +1623,12 @@ On `/mcp/apps/<app-id>` the session then serves:
 
 - `instructions` as the MCP `initialize` `instructions`;
 - each prompt through `prompts/list` and `prompts/get`;
-- a fixed read-only tool, **`get_app_instructions`**, for clients that only use tools. It returns the same
-  instructions text followed by the prompt list (name, description, arguments). The name is reserved on an
+- a fixed read-only tool, **`get_app_instructions`**, for clients that only use tools. With no arguments it returns the same
+  instructions text followed by the prompt list (name, description, arguments). With `prompt` (a name from
+  that list) and, for a prompt that declares arguments, `arguments` (`{ name: value }`), it returns that
+  prompt's rendered body, produced by the same code as `prompts/get` (same single-pass `{{argument}}` fill),
+  so a tool-only client (a ChatGPT-style connector) can reach every prompt: call it first, then fetch a prompt
+  by name. An unknown prompt or a missing required argument is an error result. The name is reserved on an
   app that ships a guide: an app tool of that name is skipped (and logged), as for `whoami`.
 
 An app with neither field behaves exactly as before: no `instructions`, no prompts, no extra tool. The
