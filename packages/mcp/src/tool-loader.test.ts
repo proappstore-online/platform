@@ -826,11 +826,13 @@ describe('progressive disclosure on /mcp/apps/<id> (#117)', () => {
       const core = selectCoreTools([tool('list_a'), tool('get_b'), tool('update_c', { core: true, operation: 'execute' }), tool('count_d'), tool('get_e')]);
       expect(core.map((t) => t.name)).toEqual(['update_c', 'get_b', 'count_d', 'get_e']);
     });
-    it('caps at CORE_TOOL_MAX', () => {
+    it('caps the cheap reads at CORE_TOOL_MAX but never cuts a manifest-marked tool', () => {
       const many = Array.from({ length: 30 }, (_, i) => tool(`get_${i}`));
       expect(selectCoreTools(many)).toHaveLength(CORE_TOOL_MAX);
       const marked = many.map((t) => ({ ...t, core: true }));
-      expect(selectCoreTools(marked).map((t) => t.name)).toEqual(many.slice(0, CORE_TOOL_MAX).map((t) => t.name));
+      expect(selectCoreTools(marked).map((t) => t.name)).toEqual(many.map((t) => t.name));
+      const mixed = [...many, tool('release_application', { core: true, operation: 'batch' })];
+      expect(selectCoreTools(mixed).map((t) => t.name)).toEqual(['release_application', ...many.slice(0, CORE_TOOL_MAX - 1).map((t) => t.name)]);
     });
     it('is empty when nothing is marked and nothing is a cheap read', () => {
       expect(selectCoreTools([tool('list_a'), tool('update_b', { operation: 'execute' })])).toEqual([]);

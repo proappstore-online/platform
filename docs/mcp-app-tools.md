@@ -1788,9 +1788,9 @@ a large manifest whole (platform #117):
 - **Below 40 KB** of `tools/list` (`PROGRESSIVE_DISCLOSURE_THRESHOLD_BYTES`,
   measured as the session publishes it — name, description, params; never SQL)
   every tool is registered directly, as before.
-- **At or above 40 KB** the session registers a **resident core** of at most 10
-  tools — those marked `core: true` in `mcp.json` first, then `get_*` /
-  `count_*` reads, in manifest order — plus `list_app_tools` and
+- **At or above 40 KB** the session registers a **resident core**: every
+  tool marked `core: true` in `mcp.json` (never cut), then `get_*` /
+  `count_*` reads, in manifest order, up to 10 tools in all — plus `list_app_tools` and
   `call_app_tool` **scoped to the app** (no `app_id` argument). Their
   descriptions state how many tools the app has and how many are pre-loaded.
   Every other tool is one `list_app_tools({})` away and is invoked by name with
@@ -1829,8 +1829,8 @@ team sees it on the push that crossed the line, not on the push that failed.
 `staff_adjudicate_game`. The prefix is what a model (or a reviewer) browses
 by: `list_app_tools({ filter: "tournament_" })` lists one group of a 500-tool
 app instead of all of it, and a manifest reads as a table of contents. A
-group that needs its own resident tools marks them `core: true` (at most 10
-across the app). Consolidate near-duplicates before adding: one
+group that needs its own resident tools marks them `core: true` (every marked
+tool stays resident, so mark only what is called by name). Consolidate near-duplicates before adding: one
 `list_games` with optional `status` / `player_id` filters instead of one
 action per column; one `set_game_result` with a validated `result` param
 instead of three. Each consolidated action keeps the same guards — every

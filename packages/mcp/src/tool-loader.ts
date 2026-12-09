@@ -253,7 +253,11 @@ export function invalidateCache(): void {
 
 /** `tools/list` bytes above which an app-scoped session switches to core + discovery. */
 export const PROGRESSIVE_DISCLOSURE_THRESHOLD_BYTES = 40_000;
-/** How many tools stay resident on a progressive session. */
+/**
+ * How many tools stay resident on a progressive session when the manifest marks none. A manifest's own
+ * `core: true` marks are never cut by it: an author who marks 27 tools resident has said those are called by
+ * name, and a client calling a deferred name directly gets "Tool not found" (only `call_app_tool` reaches it).
+ */
 export const CORE_TOOL_MAX = 10;
 /** Cheap reads that are useful in most tasks — resident unless the manifest says otherwise. */
 const CORE_NAME_RE = /^(get_|count_)/;
@@ -288,13 +292,14 @@ export function measureToolsListBytes(tools: AppTool[]): number {
 }
 
 /**
- * The resident core: manifest-marked `core: true` first, then `get_*` / `count_*`
- * reads, manifest order within each tier, capped at {@link CORE_TOOL_MAX}.
+ * The resident core: every manifest-marked `core: true` tool first, then `get_*` / `count_*`
+ * reads, manifest order within each tier. The reads fill what is left of {@link CORE_TOOL_MAX};
+ * the marked tools are never cut.
  */
 export function selectCoreTools(tools: AppTool[]): AppTool[] {
   const marked = tools.filter((t) => t.core === true);
   const cheapReads = tools.filter((t) => t.core !== true && CORE_NAME_RE.test(t.name));
-  return [...marked, ...cheapReads].slice(0, CORE_TOOL_MAX);
+  return [...marked, ...cheapReads.slice(0, Math.max(0, CORE_TOOL_MAX - marked.length))];
 }
 
 /** Execute an app tool through the shared platform action executor. */
