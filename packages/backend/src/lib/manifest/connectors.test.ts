@@ -10,6 +10,7 @@ describe('validateConnectors', () => {
     const disclosure = { purpose: 'Read selected meeting records.', audience: 'Only authorized app members.', retention: 'Until you delete your saved records.', privacy_path: '/privacy', deletion_path: '/settings/data' };
     const connector = { name: 'calendar', kind: 'google_calendar', modes: ['oauth'], capabilities: ['calendar.read'], disclosure };
     expect(validateConnectors([connector], [])).toHaveProperty('connectors');
+    expect(validateConnectors([{ ...connector, capabilities: ['calendar.read', 'calendar.write'] }], [])).toHaveProperty('connectors');
     for (const capabilities of [[], ['meet.read'], ['calendar.write'], ['calendar.read', 'calendar.read']]) {
       expect(validateConnectors([{ ...connector, capabilities }], [])).toHaveProperty('error');
     }

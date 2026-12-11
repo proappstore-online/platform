@@ -99,11 +99,12 @@ export function googleAccessPage(c: Ctx, { pending, name, action, csrf, shared }
       <p>${disclosure.purpose}</p>
       <form method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><div class="card">
       <h2>Choose access</h2><label><input type="checkbox" name="capability" value="calendar.read" checked required>Read calendars and events</label>
-      <p class="muted">List calendars so you can select one, then read its meeting titles, times and links. No editing.</p>${capabilities.includes('meet.read') ? html`<label><input type="checkbox" name="capability" value="meet.read" checked>Read related Google Meet records</label>
-      <p class="muted">Participant identities and names, conference times, and join/leave sessions. Meet data must not be collected for performance tracking or user evaluation.</p>` : ''}</div>
+      <p class="muted">List calendars so you can select one, then read its meeting titles, times and links. ${capabilities.includes('calendar.write') ? 'Editing needs the separate choice below.' : 'No editing.'}</p>${capabilities.includes('meet.read') ? html`<label><input type="checkbox" name="capability" value="meet.read" checked>Read related Google Meet records</label>
+      <p class="muted">Participant identities and names, conference times, and join/leave sessions. Meet data must not be collected for performance tracking or user evaluation.</p>` : ''}${capabilities.includes('calendar.write') ? html`<label><input type="checkbox" name="capability" value="calendar.write">Create and update calendar events</label>
+      <p class="muted">Create, reschedule and cancel this app’s events on your selected writable calendar, including the attendee invitations you request. This can send email to attendees.</p>` : ''}</div>
       <h2>Who can see the data</h2><p>${disclosure.audience}</p>
       <h2>How long it is kept</h2><p>${disclosure.retention}</p>
       <p><a href="${new URL(disclosure.privacy_path, pending.callback_url).href}" target="_blank" rel="noopener noreferrer">App privacy</a> · <a href="${new URL(disclosure.deletion_path, pending.callback_url).href}" target="_blank" rel="noopener noreferrer">Delete saved app data</a></p>
-      <p class="muted">PAS keeps encrypted Google credentials. This app receives only the access you choose. Disconnecting stops future reads; it does not erase records the app already saved. Connecting this app will not disconnect your other apps.</p>
+      <p class="muted">PAS keeps encrypted Google credentials. This app receives only the access you choose. Disconnecting stops future access; it does not erase records the app already saved. Connecting this app will not disconnect your other apps.</p>
       <button name="decision" value="allow">Continue to Google</button><button class="secondary" name="decision" value="deny" formnovalidate>Cancel</button></form>${changeAccount}`);
 }

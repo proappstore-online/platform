@@ -55,9 +55,9 @@ export function emailEventOf(event: AppWorkerEvent): EmailInboundEvent | EmailDe
 }
 
 export type GoogleCalendarRequest = {
-  operation: 'status' | 'start' | 'complete' | 'calendars' | 'grant' | 'disconnect_account' | 'disconnect_app' | 'revoke_grant' | 'grant_status' | 'events' | 'instances' | 'event' | 'conferences' | 'participants' | 'sessions';
+  operation: 'status' | 'start' | 'complete' | 'calendars' | 'grant' | 'disconnect_account' | 'disconnect_app' | 'revoke_grant' | 'grant_status' | 'events' | 'instances' | 'event' | 'conferences' | 'participants' | 'sessions' | 'event_upsert' | 'event_cancel' | 'event_status';
   /** Subset of the app's declared capabilities; start opens PAS-owned consent first. */
-  capabilities?: ('calendar.read' | 'meet.read')[];
+  capabilities?: ('calendar.read' | 'meet.read' | 'calendar.write')[];
   callback_path?: string;
   return_to?: string;
   state?: string;
@@ -68,6 +68,15 @@ export type GoogleCalendarRequest = {
   calendar_id?: string;
   grant_id?: string;
   event_id?: string;
+  /** Event writes use a stable hexadecimal id and only modify this app's own events. */
+  operation_id?: string;
+  expected_etag?: string;
+  summary?: string;
+  time_zone?: string;
+  location?: string;
+  attendees?: string[];
+  send_updates?: 'all' | 'none';
+  create_meet?: boolean;
   page_token?: string;
   starts_at?: number;
   ends_at?: number;

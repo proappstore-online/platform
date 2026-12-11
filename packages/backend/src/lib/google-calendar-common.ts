@@ -65,7 +65,7 @@ export async function googleJson(url: URL | string, init: RequestInit = {}): Pro
   // redirects, so credentials never move to a provider-selected destination.
   try { response = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(10_000) }); }
   catch { throw new GoogleCalendarError('google_unavailable', 502); }
-  if (!response.ok) throw new GoogleCalendarError(({ 400: 'google_auth', 401: 'google_auth', 403: 'google_forbidden', 404: 'google_not_found', 429: 'google_rate_limited' } as Record<number, string>)[response.status] ?? 'google_unavailable', 502);
+  if (!response.ok) throw new GoogleCalendarError(({ 400: 'google_auth', 401: 'google_auth', 403: 'google_forbidden', 404: 'google_not_found', 409: 'google_conflict', 410: 'google_gone', 412: 'google_precondition_failed', 429: 'google_rate_limited' } as Record<number, string>)[response.status] ?? 'google_unavailable', 502);
   const reader = response.body?.getReader();
   if (!reader) throw new GoogleCalendarError('google_invalid_response', 502);
   const chunks: Uint8Array[] = []; let size = 0;

@@ -20,7 +20,7 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       INSERT INTO apps (id,creator_id,created_at) VALUES ('reference','gh:1',1);
       INSERT INTO submissions (id,app_id,creator_id,status,name,category,description,created_at) VALUES ('s','reference','gh:1','published','Meeting Notes','business','Reference fixture',1);`);
     db.sql.prepare(`INSERT INTO app_connectors (app_id,name,kind,modes,events,created_at,capabilities_json,disclosure_json) VALUES ('reference','calendar','google_calendar','["oauth"]','[]',1,?,?)`)
-      .run(JSON.stringify(['calendar.read', 'meet.read']), JSON.stringify({ purpose: 'Show your selected meetings and related participant records.', audience: 'People you authorize in Meeting Notes can see saved records.', retention: 'Saved records are kept until you delete them in the app.', privacy_path: '/privacy', deletion_path: '/settings/data' }));
+      .run(JSON.stringify(['calendar.read', 'meet.read', 'calendar.write']), JSON.stringify({ purpose: 'Show your selected meetings and related participant records.', audience: 'People you authorize in Meeting Notes can see saved records.', retention: 'Saved records are kept until you delete them in the app.', privacy_path: '/privacy', deletion_path: '/settings/data' }));
     const env = makeEnv({ DB: db, GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret', APP_SECRET_KEK: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=' }) as Env;
     const router = new Hono<{ Bindings: Env }>().route('/v1', googleCalendarRoutes);
     // Synthetic login only. Production credential verification has separate real-runtime tests.
@@ -75,6 +75,7 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       await browserExpect(page.getByText('Saved records are kept until you delete them in the app.')).toBeVisible();
       await browserExpect(page.getByRole('link', { name: 'Delete saved app data' })).toHaveAttribute('href', 'https://reference.proappstore.online/settings/data');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await browserExpect(page.getByRole('checkbox', { name: 'Create and update calendar events' })).not.toBeChecked();
       await page.getByRole('checkbox', { name: 'Read related Google Meet records' }).uncheck();
       await mkdir('artifacts/google-consent', { recursive: true });
       await page.screenshot({ path: `artifacts/google-consent/${engine}-${width}.png`, fullPage: true, caret: 'initial' });
@@ -82,6 +83,7 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       await browserExpect(page.getByRole('heading', { name: 'Test Google authorization' })).toBeVisible();
       expect(googleUrl!.searchParams.get('scope')).toContain('calendar.events.readonly');
       expect(googleUrl!.searchParams.get('scope')).not.toContain('meetings.space');
+      expect(googleUrl!.searchParams.get('scope')?.split(' ')).not.toContain('https://www.googleapis.com/auth/calendar.events');
       expect(errors).toEqual([]);
       const receipt = db.sql.prepare('SELECT capabilities_json,consented_at FROM google_calendar_oauth_states').get()!;
       expect(receipt.capabilities_json).toBe('["calendar.read"]');

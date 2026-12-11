@@ -3,6 +3,7 @@ import type { CallerIdentity } from './app-worker-calls.js';
 import { accountStatus, disconnectGoogleAccount, disconnectGoogleApp, requireAppAuthorization } from './google-calendar-accounts.js';
 import { beginGoogleOAuth, completeGoogleOAuth } from './google-calendar-oauth.js';
 import { createCalendarGrant, listAccountCalendars, readCalendarGrant, revokeCalendarGrant } from './google-calendar-data.js';
+import { writeCalendarEvent } from './google-calendar-write.js';
 import { GoogleCalendarError } from './google-calendar-common.js';
 
 /** Called only after the existing worker authentication, caller-grant and invocation-budget checks. */
@@ -27,6 +28,7 @@ export async function workerGoogleCalendar(env: Env, appId: string, name: unknow
       }
     }
     if (request.operation === 'revoke_grant') return await revokeCalendarGrant(env, appId, request.grant_id);
+    if (['event_upsert', 'event_cancel', 'event_status'].includes(String(request.operation))) return await writeCalendarEvent(env, appId, request);
     return await readCalendarGrant(env, appId, request);
   } catch (error) {
     if (error instanceof GoogleCalendarError) return { error: error.code, status: error.status };

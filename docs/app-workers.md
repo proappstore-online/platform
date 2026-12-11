@@ -868,3 +868,49 @@ export default defineAppWorker({
 For a simple mapping, skip the worker: a hook can go straight to an action with
 `"to": { "action": "upsert_repo", "params": { "id": "$.repository.id", "name": "$.repository.full_name" } }`.
 The action then needs `"callers": ["hook"]`.
+
+
+### Calendar event scheduling (#724)
+
+An app that creates invitations declares `calendar.read` and `calendar.write` and
+provides the same factual disclosure above. PAS shows a separate, initially
+unchecked **Create and update calendar events** choice. Only personal selection
+requests Google's `calendar.events` scope. Existing read-only apps, declaration
+hashes and grants keep their previous access; a material declaration expansion
+requires fresh app consent and a new resource grant. No Meet participant scope
+is needed to generate a Meet link.
+
+For a write authorization, `calendars` returns only calendars the person may
+write, with `writable: true`; `grant` refuses a read-only calendar. Each event
+write also verifies the calendar remains writable. Connectors never return
+credentials to the app.
+
+`event_upsert` accepts `grant_id`, a stable lowercase hexadecimal `event_id`
+(32–128 characters), `operation_id` (1–128 letters, digits, `_` or `-`),
+`summary` (1–200 characters), `starts_at` and `ends_at` (epoch milliseconds,
+positive duration at most 24 hours), optional IANA `time_zone`, optional
+`location` (at most 2000 characters), `attendees` (at most 20 distinct email
+strings), explicit `send_updates: "all" | "none"`, and optional `create_meet`.
+Use an event ID derived from the app, organization and interview, never a random
+ID on retry. No description, candidate notes or attachment URLs are accepted.
+The event is private and guests cannot invite others, modify it or see the other
+guests. Google controls delivery and the recipient's calendar settings; a write
+receipt is not proof that an invitation email was delivered.
+
+PAS adds private ownership and payload markers. It refuses to modify an event
+without the exact app/calendar ownership marker. An already identical desired
+event is a no-op, so retrying a lost response does not resend invitations. A
+changed event needs `expected_etag` from the preceding result; the provider
+receives `If-Match`. Concurrent edits or changed operation payloads fail rather
+than silently overwriting. On a timeout or duplicate-create response PAS reads
+the same event ID and accepts only the matching result.
+
+`event_cancel` accepts the same grant/event/operation identifiers, explicit
+`send_updates`, and `expected_etag`; it cancels that app-owned event. A repeat
+cancellation does not send again. `event_status` reads an app-owned event under
+the write capability. All three return `event_id`, `status`, `etag`, `html_link`,
+`meet_link`, `conference_status`, `starts_at`, `ends_at`, and `attendees` with
+`email` and `response_status`. A conference can be pending; creating a Meet
+request does not prove its link is ready. `create_meet: false` does not remove an
+existing conference. Apps keep a durable operation record, show uncertain
+outcomes honestly, and use status/etag readback before retrying.

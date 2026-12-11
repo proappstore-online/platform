@@ -870,3 +870,90 @@ describe('user connection management (#537)', () => {
     expect(await call({ operation: 'status' })).toMatchObject({ connected: true });
   });
 });
+
+describe('explicit app-owned Calendar event writes (#724)', () => {
+  const eventId = 'a'.repeat(64);
+  const request = (grant_id: string, extra: Record<string, unknown> = {}) => ({ operation: 'event_upsert', grant_id, event_id: eventId, operation_id: 'schedule-1', summary: 'Interview', starts_at: now + 86_400_000, ends_at: now + 88_200_000, time_zone: 'Australia/Melbourne', location: 'Online', attendees: ['candidate@example.test','interviewer@example.test'], send_updates: 'all', create_meet: true, ...extra });
+  async function setup() {
+    db.sql.prepare("UPDATE app_connectors SET capabilities_json=? WHERE app_id='hiring'").run('["calendar.read","calendar.write"]');
+    let event: Record<string, any> | null = null, writes = 0, dropResponse = false, writable = true;
+    fetcher.mockImplementation(async (raw, init = {}) => {
+      const url = new URL(raw);
+      if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token:'private-access',refresh_token:'private-refresh',expires_in:3600,scope:[...GOOGLE_CALENDAR_SCOPES,'https://www.googleapis.com/auth/calendar.events'].join(' ') });
+      if (url.pathname.includes('/calendarList/')) return Response.json({ id:'team@example.test',summary:'Recruiting',accessRole:writable?'owner':'reader' });
+      if (url.pathname.includes('/events')) {
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer private-access');
+        if (!init.method || init.method === 'GET') return event ? Response.json(event) : Response.json({}, {status:404});
+        if (init.method === 'POST' && event) return Response.json({}, {status:409});
+        if (init.method === 'PATCH') expect(new Headers(init.headers).get('If-Match')).toBe(event?.etag);
+        expect(url.searchParams.get('sendUpdates')).toBe('all');
+        expect(url.searchParams.get('conferenceDataVersion')).toBe('1');
+        event = { ...event, ...JSON.parse(init.body as string), id:eventId, status:JSON.parse(init.body as string).status ?? 'confirmed', etag:`"${++writes}"`, htmlLink:'https://www.google.com/calendar/event?eid=synthetic', hangoutLink:'https://meet.google.com/abc-defg-hij' };
+        if (dropResponse) {dropResponse=false;throw Error('network timeout after accepted');}
+        return Response.json(event);
+      }
+      return provider(raw, init);
+    });
+    const connected = await connectApp('hiring', ['calendar.read','calendar.write']);
+    return { ...connected, get:()=>event, set:(value:Record<string,any>|null)=>{event=value}, writes:()=>writes, loseWrite:()=>{writable=false}, drop:()=>{dropResponse=true} };
+  }
+  it('requests event write scope only after explicit consent and keeps read-only grants denied', async () => {
+    const readOnly=await connectApp('hiring',['calendar.read']);
+    expect(readOnly.url.searchParams.get('scope')?.split(' ')).not.toContain('https://www.googleapis.com/auth/calendar.events');
+    expect(await call(request(readOnly.grant_id))).toMatchObject({error:'capability_not_granted'});
+    const writable=await setup();
+    expect(writable.url.searchParams.get('scope')?.split(' ')).toContain('https://www.googleapis.com/auth/calendar.events');
+    expect(await call({operation:'event_status',grant_id:readOnly.grant_id,event_id:eventId})).toMatchObject({error:'reconnect_required'});
+  });
+  it('creates an event with private minimal data, reads it back, and retries without another invitation', async () => {
+    const c=await setup(), input=request(c.grant_id);
+    const created=await call(input);
+    expect(created).toMatchObject({event_id:eventId,status:'confirmed',etag:'"1"',meet_link:'https://meet.google.com/abc-defg-hij'});
+    expect(c.get()).toMatchObject({visibility:'private',guestsCanSeeOtherGuests:false,guestsCanInviteOthers:false,guestsCanModify:false,conferenceData:{createRequest:{requestId:eventId,conferenceSolutionKey:{type:'hangoutsMeet'}}}});
+    expect(c.get()).not.toHaveProperty('description');
+    expect(JSON.stringify(created)).not.toContain('pas_owner');
+    expect(await call(input)).toEqual(created);expect(c.writes()).toBe(1);
+    expect(await call({...input,summary:'Changed under same operation',expected_etag:'"1"'})).toMatchObject({error:'operation_conflict'});
+    expect(await call({operation:'event_status',grant_id:c.grant_id,event_id:eventId})).toEqual(created);
+  });
+  it('reschedules with etag and cancels idempotently; stale writes cannot overwrite a later change', async () => {
+    const c=await setup(), input=request(c.grant_id);await call(input);
+    const change=request(c.grant_id,{operation_id:'schedule-2',starts_at:now+2*86_400_000,ends_at:now+2*86_400_000+1_800_000});
+    expect(await call(change)).toMatchObject({error:'event_changed'});
+    const updated=await call({...change,expected_etag:'"1"'});expect(updated).toMatchObject({etag:'"2"'});
+    expect(await call({...input,expected_etag:'"1"'})).toMatchObject({error:'event_changed'});
+    const cancel={operation:'event_cancel',grant_id:c.grant_id,event_id:eventId,operation_id:'cancel-1',send_updates:'all',expected_etag:'"2"'};
+    expect(await call(cancel)).toMatchObject({status:'cancelled',etag:'"3"'});
+    c.set({id:eventId,status:'cancelled'}); // Google cancellation tombstones need not keep private properties.
+    expect(await call(cancel)).toMatchObject({status:'cancelled'});expect(c.writes()).toBe(3);
+    expect(await call({operation:'event_status',grant_id:c.grant_id,event_id:eventId})).toMatchObject({status:'cancelled'});
+    expect(await call(change)).toMatchObject({error:'event_cancelled'});
+  });
+  it('reconciles an accepted create after a lost response without a second send', async () => {
+    const c=await setup();c.drop();const input=request(c.grant_id);
+    expect(await call(input)).toMatchObject({event_id:eventId,status:'confirmed'});
+    expect(await call(input)).toMatchObject({status:'confirmed'});expect(c.writes()).toBe(1);
+  });
+  it('cannot overwrite another app’s event, use another app’s grant, or use a revoked grant', async () => {
+    const c=await setup();c.set({id:eventId,status:'confirmed',etag:'"external"',summary:'Unrelated event'});
+    expect(await call(request(c.grant_id))).toMatchObject({error:'event_not_owned'});expect(c.writes()).toBe(0);
+    expect(await call(request(c.grant_id),'other')).toMatchObject({error:'reconnect_required'});
+    await call({operation:'revoke_grant',grant_id:c.grant_id});
+    expect(await call(request(c.grant_id))).toMatchObject({error:'reconnect_required'});
+  });
+  it('notices calendar write permission loss and rejects malformed payloads before sending', async () => {
+    const c=await setup();c.loseWrite();expect(await call(request(c.grant_id))).toMatchObject({error:'calendar_not_writable'});
+    for(const invalid of [{event_id:'not-hex'}, {operation_id:''}, {summary:'x\nprivate'}, {starts_at:-1}, {ends_at:now}, {time_zone:'Invalid/Nowhere'}, {attendees:['bad']}, {attendees:['x@example.test','x@example.test']}, {create_meet:'yes'}, {send_updates:'externalOnly'}]) {
+      expect(await call(request(c.grant_id,invalid))).toHaveProperty('error');
+    }
+    expect(c.writes()).toBe(0);
+  });
+  it('write calendar selection excludes read-only calendars and refuses a read-only grant', async()=>{
+    const c=await setup();
+    fetcher.mockImplementation(async (raw,init={})=>new URL(raw).pathname.endsWith('/calendarList') ? Response.json({items:[{id:'read@example.test',accessRole:'reader'},{id:'team@example.test',accessRole:'writer'}]}) : provider(raw,init));
+    expect(await call({operation:'calendars'})).toMatchObject({calendars:[{id:'team@example.test',writable:true}]});
+    fetcher.mockImplementation(async(raw,init={})=>new URL(raw).pathname.includes('/calendarList/') ? Response.json({id:'read@example.test',accessRole:'reader'}) : provider(raw,init));
+    expect(await call({operation:'grant',calendar_id:'read@example.test'})).toMatchObject({error:'google_forbidden'});
+    expect(c.writes()).toBe(0);
+  });
+});

@@ -4,7 +4,7 @@ import { assertAppAuthorization, type AppGoogleAuthorization } from './google-ca
 import type { GoogleCapability } from './google-calendar-policy.js';
 import { calendarId, GoogleCalendarError, googleJson, resourceReceipt, textInput, verifyResourceReceipt } from './google-calendar-common.js';
 
-interface Grant { id: string; app_id: string; user_id: string; account_version: number; authorization_version: number; calendar_id: string; calendar_name: string; email: string; capabilities_json: string; declared_capabilities_json: string }
+export interface Grant { id: string; app_id: string; user_id: string; account_version: number; authorization_version: number; calendar_id: string; calendar_name: string; email: string; capabilities_json: string; declared_capabilities_json: string }
 const eventId = (value: unknown) => textInput(value, /^[A-Za-z0-9_-]{1,1024}$/);
 const pageToken = (value: unknown) => value === undefined || value === '' ? '' : textInput(value, /^[A-Za-z0-9._~+/=-]{1,2048}$/);
 const EVENT_FIELDS = 'id,summary,status,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri))';
@@ -19,7 +19,8 @@ export async function listAccountCalendars(env: Env, appId: string, userId: stri
   await assertAppAuthorization(env, appId, userId, authorization);
   const data = await calendarGet(token, 'users/me/calendarList', { maxResults: '100', fields: 'items(id,summary,primary,accessRole),nextPageToken', pageToken: pageToken(page) });
   await assertAppAuthorization(env, appId, userId, authorization);
-  return { calendars: (data.items ?? []).filter((c: any) => ['reader', 'writer', 'owner'].includes(c.accessRole)).map((c: any) => ({ id: c.id, name: c.summary ?? c.id, primary: !!c.primary })), next_page_token: data.nextPageToken ?? null };
+  const writable = JSON.parse(authorization.capabilities_json).includes('calendar.write');
+  return { calendars: (data.items ?? []).filter((c: any) => (writable ? ['writer', 'owner'] : ['reader', 'writer', 'owner']).includes(c.accessRole)).map((c: any) => ({ id: c.id, name: c.summary ?? c.id, primary: !!c.primary, ...(writable ? { writable: true } : {}) })), next_page_token: data.nextPageToken ?? null };
 }
 export async function createCalendarGrant(env: Env, appId: string, userId: string, selectedCalendar: unknown, authorization: AppGoogleAuthorization) {
   const id = calendarId(selectedCalendar), row = await account(env, userId);
@@ -27,7 +28,7 @@ export async function createCalendarGrant(env: Env, appId: string, userId: strin
   const token = await accountToken(env, userId, row.version);
   await assertAppAuthorization(env, appId, userId, authorization);
   const data = await calendarGet(token, `users/me/calendarList/${encodeURIComponent(id)}`, { fields: 'id,summary,accessRole' });
-  if (data.id !== id || !['reader', 'writer', 'owner'].includes(data.accessRole)) throw new GoogleCalendarError('google_forbidden', 403);
+  if (data.id !== id || !(JSON.parse(authorization.capabilities_json).includes('calendar.write') ? ['writer', 'owner'] : ['reader', 'writer', 'owner']).includes(data.accessRole)) throw new GoogleCalendarError('google_forbidden', 403);
   const grantId = crypto.randomUUID();
   const result = await env.DB.prepare(`INSERT INTO google_calendar_grants (id, app_id, user_id, account_version, calendar_id, calendar_name, created_at, authorization_version)
     SELECT ?, ?, a.user_id, a.version, ?, ?, ?, ? FROM google_calendar_accounts a WHERE a.user_id = ? AND a.version = ? AND a.status = 'connected'
@@ -38,7 +39,7 @@ export async function createCalendarGrant(env: Env, appId: string, userId: strin
   if (!result.meta.changes) throw new GoogleCalendarError('connection_changed', 409);
   return { grant_id: grantId, calendar_id: id, calendar_name: String(data.summary ?? id).slice(0, 500), account_email: row.email, user_id: userId };
 }
-async function activeGrant(env: Env, appId: string, grantId: unknown, capability: GoogleCapability = 'calendar.read'): Promise<Grant> {
+export async function activeGrant(env: Env, appId: string, grantId: unknown, capability: GoogleCapability = 'calendar.read'): Promise<Grant> {
   const id = textInput(grantId, /^[A-Za-z0-9-]{36}$/);
   const row = await env.DB.prepare(`SELECT g.*, a.email, auth.capabilities_json, k.capabilities_json AS declared_capabilities_json FROM google_calendar_grants g JOIN google_calendar_accounts a ON a.user_id = g.user_id
     JOIN google_calendar_app_authorizations auth ON auth.app_id = g.app_id AND auth.user_id = g.user_id AND auth.account_version = g.account_version AND auth.authorization_version = g.authorization_version

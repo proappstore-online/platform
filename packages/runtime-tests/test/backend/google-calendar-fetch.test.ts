@@ -29,3 +29,20 @@ describe('Google Calendar provider transport on workerd', () => {
     fetchMock.assertNoPendingInterceptors();
   });
 });
+
+// Provider writes use the same Workers-compatible transport, preserve If-Match,
+// and recognize conflict codes so the app can reconcile a stable event id.
+describe('Google Calendar event write transport on workerd', () => {
+  it('submits event JSON and a conditional patch without following redirects', async () => {
+    const path='/calendar/v3/calendars/team%40example.test/events/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?sendUpdates=all&conferenceDataVersion=1';
+    fetchMock.get('https://www.googleapis.com').intercept({path,method:'PATCH',body:'{"summary":"Interview"}',headers:{'if-match':'"revision-1"','content-type':'application/json'}})
+      .reply(200,{id:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',etag:'"revision-2"'});
+    await expect(googleJson('https://www.googleapis.com'+path,{method:'PATCH',headers:{Authorization:'Bearer synthetic-access','If-Match':'"revision-1"','Content-Type':'application/json'},body:JSON.stringify({summary:'Interview'})})).resolves.toMatchObject({etag:'"revision-2"'});
+    fetchMock.assertNoPendingInterceptors();
+  });
+  it.each([[409,'google_conflict'],[412,'google_precondition_failed'],[410,'google_gone']] as const)('returns bounded provider write error %s',async(status,code)=>{
+    fetchMock.get('https://www.googleapis.com').intercept({path:'/calendar/v3/write',method:'POST'}).reply(status,{error:{message:'provider private content'}});
+    await expect(googleJson('https://www.googleapis.com/calendar/v3/write',{method:'POST'})).rejects.toThrow(code);
+    fetchMock.assertNoPendingInterceptors();
+  });
+});

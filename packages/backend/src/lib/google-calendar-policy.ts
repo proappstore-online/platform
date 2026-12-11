@@ -1,7 +1,7 @@
 import type { Env } from '../types.js';
 import { GOOGLE_CALENDAR_SCOPES, GoogleCalendarError, hashState } from './google-calendar-common.js';
 
-const GOOGLE_CAPABILITIES = ['calendar.read', 'meet.read'] as const;
+const GOOGLE_CAPABILITIES = ['calendar.read', 'meet.read', 'calendar.write'] as const;
 export type GoogleCapability = typeof GOOGLE_CAPABILITIES[number];
 export const GOOGLE_CONSENT_VERSION = 2;
 // Disclosure hashing is independent of improvements to authentication proof.
@@ -14,7 +14,7 @@ export interface GooglePolicy {
   name: string; capabilities_json: string; disclosure_json: string | null; contract_hash: string; creator_id: string;
 }
 export function googleCapabilities(value: unknown): GoogleCapability[] {
-  if (!Array.isArray(value) || !value.length || value.length > 2 || new Set(value).size !== value.length
+  if (!Array.isArray(value) || !value.length || value.length > 3 || new Set(value).size !== value.length
     || value.some(v => !GOOGLE_CAPABILITIES.includes(v)) || !value.includes('calendar.read')) {
     throw new GoogleCalendarError('invalid_google_capabilities');
   }
@@ -36,8 +36,10 @@ export function googleDisclosure(value: unknown): GoogleDisclosure {
   }
   return result as unknown as GoogleDisclosure;
 }
-export const googleScopes = (capabilities: GoogleCapability[]) => GOOGLE_CALENDAR_SCOPES.filter(s =>
-  s !== 'https://www.googleapis.com/auth/meetings.space.readonly' || capabilities.includes('meet.read'));
+export const googleScopes = (capabilities: GoogleCapability[]) => [
+  ...GOOGLE_CALENDAR_SCOPES.filter(s => s !== 'https://www.googleapis.com/auth/meetings.space.readonly' || capabilities.includes('meet.read')),
+  ...(capabilities.includes('calendar.write') ? ['https://www.googleapis.com/auth/calendar.events'] : []),
+];
 export const googleContractHash = (name: string, capabilities: GoogleCapability[], disclosure: GoogleDisclosure) =>
   hashState(JSON.stringify({ version: GOOGLE_CONTRACT_VERSION, name, capabilities, disclosure }));
 
