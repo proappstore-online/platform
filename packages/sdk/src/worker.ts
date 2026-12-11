@@ -85,6 +85,13 @@ export type GoogleCalendarRequest = {
   receipt?: string;
 };
 
+/** `disconnect_account` result. Failures are `{ error, status }`, as for every Google Calendar operation. */
+export type GoogleAccountDisconnectResult = {
+  disconnected: true;
+  /** Whether Google confirmed the grant is gone. When false the account is still disconnected from PAS; point the person to https://myaccount.google.com/connections. */
+  provider_revoked: boolean;
+};
+
 /** `pas.email.send` input (#566). There is no `from`: the sender is the app's registered, approved identity. */
 export interface EmailSendInput {
   /** The id or registered address of one of the app's identities (see `pas.email.identities()`). */
@@ -182,7 +189,7 @@ export interface PasClient {
     get(name: string): Promise<string | null>;
   };
   connectors: {
-    /** Platform-held Google Calendar/Meet connection; credentials never enter the app worker. */
+    /** Platform-held Google Calendar/Meet connection; credentials never enter the app worker. `disconnect_account` resolves to a `GoogleAccountDisconnectResult`. */
     googleCalendar(name: string, request: GoogleCalendarRequest): Promise<Record<string, unknown>>;
     /**
      * A GitHub credential for a connector declared in mcp.json `connectors` (#258): an installation

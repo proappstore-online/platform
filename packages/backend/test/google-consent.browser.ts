@@ -111,6 +111,22 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       await browserExpect(page.getByRole('heading', { name: 'Test cancelled connection' })).toBeVisible();
       expect(consentPosts).toBe(2);
       expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_oauth_states').get()!.n).toBe(1);
+      // No stored credential can be read here, so PAS disconnects without calling Google and must say so (#727).
+      db.sql.exec("UPDATE google_calendar_accounts SET status = 'connected', google_subject = '123456', email = 'person@example.test'");
+      const disconnecting = await beginGoogleOAuth(env, 'reference', 'gh:1', '/callback', '/');
+      await page.goto(disconnecting.authorization_url);
+      await page.getByText('Use email or username', { exact: true }).click();
+      await page.getByLabel('Email or username').fill('person@example.test');
+      await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.getByText('Use a different Google account', { exact: true }).click();
+      await page.getByRole('checkbox', { name: 'Disconnect Google for all of my apps' }).check();
+      await page.getByRole('button', { name: 'Disconnect all apps', exact: true }).click();
+      await browserExpect(page.getByRole('heading', { name: 'Google disconnected' })).toBeVisible();
+      await browserExpect(page.getByRole('link', { name: 'your Google Account connections' })).toHaveAttribute('href', 'https://myaccount.google.com/connections');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: `artifacts/google-consent/${engine}-${width}-disconnected.png`, fullPage: true });
+      expect(db.sql.prepare('SELECT status FROM google_calendar_accounts').get()!.status).toBe('disconnected');
     } finally { await browser.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(temporary, { recursive: true, force: true }); }
   });
 }

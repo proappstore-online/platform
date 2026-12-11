@@ -20,6 +20,7 @@ const call = (input: Record<string, unknown>, app = 'hiring', caller: ReturnType
 const meeting = () => ({ id: 'event1', status: 'confirmed', start: { dateTime: new Date(now - 7_200_000).toISOString() }, end: { dateTime: new Date(now - 3_600_000).toISOString() }, hangoutLink: 'https://meet.google.com/abc-defg-hij' });
 async function provider(raw: URL | string, init: RequestInit = {}) {
   const url = new URL(raw); requests.push(url);
+  if (url.pathname === '/revoke') return Response.json({});
   if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 3600, scope: GOOGLE_CALENDAR_SCOPES.join(' ') });
   if (url.pathname.endsWith('/userinfo')) return Response.json({ sub: '123456', email: 'organizer@example.test', email_verified: true });
   expect(new Headers(init.headers).get('Authorization')).toBe('Bearer private-access');
@@ -176,7 +177,7 @@ describe('PAS Google Calendar connection and grants', () => {
     const start = await approvedStart({ operation: 'start', callback_path: '/callback', return_to: '/' });
     const batch = db.batch.bind(db);
     vi.spyOn(db, 'batch').mockImplementationOnce(async statements => {
-      expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true });
+      expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true, provider_revoked: true });
       return batch(statements);
     });
     expect(await call({ operation: 'complete', state: start.google_url.searchParams.get('state'), code: 'code' })).toMatchObject({ error: 'connection_changed' });
@@ -284,7 +285,7 @@ describe('PAS Google Calendar connection and grants', () => {
     const grant_id = await grant();
     const start = await approvedStart({ operation: 'start', callback_path: '/callback', return_to: '/' });
     const state = new URL(start.authorization_url as string).searchParams.get('state');
-    expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true });
+    expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true, provider_revoked: true });
     expect(await call({ operation: 'complete', state, code: 'code' })).toMatchObject({ error: 'expired_or_used_callback' });
     expect(await call({ operation: 'grant_status', grant_id })).toMatchObject({ error: 'reconnect_required' });
     expect(db.sql.prepare('SELECT credential_ct FROM google_calendar_accounts').get()!.credential_ct).toBeNull();
@@ -304,8 +305,8 @@ describe('PAS Google Calendar connection and grants', () => {
     const grant_id = await grant();
     vi.setSystemTime(now + 3_600_001);
     fetcher.mockImplementation(async (url, init) => {
-      if (new URL(url).hostname === 'oauth2.googleapis.com') {
-        expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true });
+      if (new URL(url).pathname === '/token') {
+        expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true, provider_revoked: true });
       }
       return provider(url, init);
     });
@@ -560,7 +561,7 @@ describe('independent app capabilities and consent (#539)', () => {
     expect(await call({ operation: 'events', grant_id: first.grant_id })).toHaveProperty('items');
     expect(await call({ operation: 'grant_status', grant_id: second.grant_id }, 'other')).toMatchObject({ error: 'reconnect_required' });
     await call({ operation: 'start', callback_path: '/callback', return_to: '/' }, 'other');
-    expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true });
+    expect(await call({ operation: 'disconnect_account', expected_version: 1 })).toEqual({ disconnected: true, provider_revoked: true });
     for (const table of ['google_calendar_app_authorizations', 'google_calendar_grants', 'google_calendar_oauth_states']) expect(db.sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n).toBe(0);
   });
   it('an old refresh cannot overwrite a second app\'s newer consent and scope upgrade', async () => {
@@ -773,7 +774,8 @@ it('escapes publisher disclosures and cancellation destroys the pending request 
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it('the platform global-disconnect control requires explicit confirmation and cannot be replayed', async () => {
+it.each([true, false])('the platform global-disconnect control requires explicit confirmation and cannot be replayed (Google confirms: %s)', async confirmed => {
+  fetcher.mockImplementation(async (url, init) => new URL(url).pathname === '/revoke' && !confirmed ? new Response(null, { status: 503 }) : provider(url, init));
   await connectApp('hiring'); await connectApp('other');
   const start = await call({ operation: 'start', callback_path: '/callback', return_to: '/' });
   const state = new URL(start.authorization_url as string).searchParams.get('state')!;
@@ -786,8 +788,12 @@ it('the platform global-disconnect control requires explicit confirmation and ca
   const submit = () => consentRouter.request(`${API}${consentUrlForTest(state)}`, { method: 'POST', headers: { Origin: API, Cookie: cookie }, body }, env);
   expect((await submit()).status).toBe(400);
   expect(await call({ operation: 'status' }, 'other')).toMatchObject({ connected: true });
+  expect(requests.some(url => url.pathname === '/revoke')).toBe(false);
   body.set('confirm_global', 'yes');
-  expect((await submit()).status).toBe(200);
+  const done = await submit(), doneContent = await done.text();
+  expect(done.status).toBe(200);
+  expect(doneContent).toContain('Google disconnected');
+  expect(doneContent.includes('https://myaccount.google.com/connections')).toBe(!confirmed);
   expect(await call({ operation: 'status' }, 'other')).toMatchObject({ connected: false });
   expect((await submit()).status).toBe(400);
 });
@@ -885,7 +891,7 @@ describe('user connection management (#537)', () => {
     expect(await (await stale('/disconnect', { expected_version: 1, acknowledged_apps: 2 })).json()).toEqual({ error: 'recent_sign_in_required' });
     expect(authorizations()).toEqual(['hiring', 'other']);
     expect((await send('/disconnect', { expected_version: 99, acknowledged_apps: 2 })).status).toBe(409);
-    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 2 })).json()).toEqual({ disconnected: true });
+    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 2 })).json()).toEqual({ disconnected: true, provider_revoked: true });
     expect(authorizations()).toEqual([]);
     expect(await call({ operation: 'status' })).toMatchObject({ connected: false });
     expect(db.sql.prepare('SELECT status, credential_ct FROM google_calendar_accounts').get()).toEqual({ status: 'disconnected', credential_ct: null });
@@ -895,7 +901,7 @@ describe('user connection management (#537)', () => {
     await connectApp('hiring');
     const send = await connections();
     await send('/apps/hiring/revoke', { expected_authorization_version: 1 });
-    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 0 })).json()).toEqual({ disconnected: true });
+    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 0 })).json()).toEqual({ disconnected: true, provider_revoked: true });
   });
 
   it('an app can end the shared account for others only by acknowledging how many apps it affects', async () => {
@@ -904,7 +910,7 @@ describe('user connection management (#537)', () => {
       expect(await call({ operation: 'disconnect_account', expected_version: 1, acknowledged_apps })).toEqual({ error: 'cross_app_acknowledgement_required', status: 409 });
     }
     expect(authorizations()).toEqual(['hiring', 'other']);
-    expect(await call({ operation: 'disconnect_account', expected_version: 1, acknowledged_apps: 2 })).toEqual({ disconnected: true });
+    expect(await call({ operation: 'disconnect_account', expected_version: 1, acknowledged_apps: 2 })).toEqual({ disconnected: true, provider_revoked: true });
     expect(authorizations()).toEqual([]);
   });
 
@@ -922,6 +928,90 @@ describe('user connection management (#537)', () => {
     expect(await call({ operation: 'disconnect_account', expected_version: 1, acknowledged_apps: 2 })).toEqual({ error: 'connection_changed', status: 409 });
     expect(authorizations()).toEqual(['hiring', 'late', 'other']);
     expect(await call({ operation: 'status' })).toMatchObject({ connected: true });
+  });
+});
+
+describe('provider-side revocation on shared-account disconnect (#727)', () => {
+  const REVOKE = 'https://oauth2.googleapis.com/revoke';
+  const revocations = () => fetcher.mock.calls.filter(([url]) => new URL(url).pathname === '/revoke');
+  const answerRevoke = (answer: () => Promise<Response>) => fetcher.mockImplementation(async (url, init) => new URL(url).pathname === '/revoke' ? answer() : provider(url, init));
+  const stored = (userId = USER) => db.sql.prepare('SELECT status, credential_ct FROM google_calendar_accounts WHERE user_id = ?').get(userId);
+  const erased = { status: 'disconnected', credential_ct: null };
+  const disconnect = () => call({ operation: 'disconnect_account', expected_version: 1 });
+
+  it('erases locally first, then revokes the refresh token in the form body only', async () => {
+    await connectApp('hiring');
+    let atRevoke: unknown;
+    answerRevoke(async () => { atRevoke = stored(); return new Response(''); });
+    expect(await disconnect()).toEqual({ disconnected: true, provider_revoked: true });
+    expect(atRevoke).toEqual(erased);
+    expect(revocations()).toHaveLength(1);
+    const [url, init] = revocations()[0]!;
+    expect(String(url)).toBe(REVOKE);
+    expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
+    expect(String(init.body)).toBe('token=private-refresh');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('a token Google no longer recognises counts as revoked', async () => {
+    await connectApp('hiring');
+    answerRevoke(async () => Response.json({ error: 'invalid_token', error_description: 'Token expired or revoked' }, { status: 400 }));
+    expect(await disconnect()).toEqual({ disconnected: true, provider_revoked: true });
+  });
+
+  it.each<[string, () => Promise<Response>]>([
+    ['a server error', async () => Response.json({ error: 'private-provider-body' }, { status: 503 })],
+    ['another 400', async () => Response.json({ error: 'invalid_request' }, { status: 400 })],
+    ['an unreadable 400', async () => new Response('private-provider-body', { status: 400 })],
+    ['invalid_token under another status', async () => Response.json({ error: 'invalid_token' }, { status: 500 })],
+    ['a redirect', async () => new Response(null, { status: 302, headers: { Location: 'https://unexpected.example/' } })],
+    ['a timeout', async () => { throw new DOMException('private-refresh timed out', 'TimeoutError'); }],
+  ])('%s still disconnects, reports false and logs nothing', async (_name, answer) => {
+    await connectApp('hiring');
+    const logs = (['log', 'info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+    answerRevoke(answer);
+    expect(await disconnect()).toEqual({ disconnected: true, provider_revoked: false });
+    expect(revocations()).toHaveLength(1);
+    expect(stored()).toEqual(erased);
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+
+  it('an undecryptable credential still disconnects without calling Google', async () => {
+    await connectApp('hiring');
+    db.sql.exec("UPDATE google_calendar_accounts SET credential_ct = x'00'");
+    expect(await disconnect()).toEqual({ disconnected: true, provider_revoked: false });
+    expect(stored()).toEqual(erased);
+    expect(revocations()).toHaveLength(0);
+  });
+
+  it('a failed version guard makes no Google call', async () => {
+    await connectApp('hiring');
+    expect(await call({ operation: 'disconnect_account', expected_version: 99 })).toMatchObject({ error: 'connection_changed' });
+    expect(stored()).toMatchObject({ status: 'connected' });
+    expect(revocations()).toHaveLength(0);
+  });
+
+  it('keeps the grant while another PAS account uses the same Google identity, and revokes it with the last one', async () => {
+    await connectApp('hiring');
+    const start = await call({ operation: 'start', callback_path: '/callback', return_to: '/' }, 'hiring', actor(OTHER));
+    const state = new URL(start.authorization_url as string).searchParams.get('state')!;
+    await approve(state, undefined, OTHER);
+    expect(await call({ operation: 'complete', state, code: 'code' }, 'hiring', actor(OTHER))).toHaveProperty('email');
+    expect(await disconnect()).toEqual({ disconnected: true, provider_revoked: false });
+    expect(stored()).toEqual(erased);
+    expect(revocations()).toHaveLength(0);
+    expect(await call({ operation: 'calendars' }, 'hiring', actor(OTHER))).toHaveProperty('calendars');
+    expect(await call({ operation: 'disconnect_account', expected_version: 1 }, 'hiring', actor(OTHER))).toEqual({ disconnected: true, provider_revoked: true });
+    expect(revocations()).toHaveLength(1);
+  });
+
+  it('revoking one app, by the app or by the person, makes no Google call', async () => {
+    await connectApp('hiring'); await connectApp('other');
+    expect(await call({ operation: 'disconnect_app', expected_version: 1 }, 'other')).toEqual({ disconnected: true });
+    const token = await mintSession({ uid: USER, roles: ['user'], auth_time: Math.floor(Date.now() / 1000), auth_method: 'github', cred: credentialContext('first_party_session') }, env.SESSION_SIGNING_KEY);
+    const revoked = await consentRouter.request(`${API}/v1/connectors/google-calendar/connections/apps/hiring/revoke`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_authorization_version: 1 }) }, env);
+    expect(await revoked.json()).toEqual({ disconnected: true });
+    expect(revocations()).toHaveLength(0);
   });
 });
 

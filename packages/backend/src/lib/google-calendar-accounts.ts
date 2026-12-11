@@ -1,5 +1,6 @@
 import type { Env } from '../types.js';
 import { GoogleCalendarError, googleConfigured } from './google-calendar-common.js';
+import { account, revokeErasedGrant } from './google-calendar-credentials.js';
 import { googleCapabilities, type GoogleCapability } from './google-calendar-policy.js';
 
 export interface AppGoogleAuthorization {
@@ -45,6 +46,8 @@ export async function disconnectGoogleApp(env: Env, appId: string, userId: strin
  * re-checked inside the UPDATE, so an app connected after the warning was shown fails closed.
  * `appId` is the calling app; if it is the only authorization there is nothing else to warn about.
  * No guard is only for the PAS-owned consent page, which carries its own explicit confirmation.
+ * The local erase is authoritative. Google is asked to revoke only after it commits, and
+ * `provider_revoked` reports whether Google confirmed that.
  */
 export async function disconnectGoogleAccount(env: Env, userId: string, expectedVersion: unknown, guard?: { appId?: string; acknowledgedApps: unknown }) {
   if (!Number.isSafeInteger(expectedVersion)) throw new GoogleCalendarError('invalid_version');
@@ -53,10 +56,12 @@ export async function disconnectGoogleAccount(env: Env, userId: string, expected
     const own = guard.appId && await env.DB.prepare('SELECT 1 AS own FROM google_calendar_app_authorizations WHERE app_id = ? AND user_id = ?').bind(guard.appId, userId).first() ? 1 : 0;
     if (affected > own && guard.acknowledgedApps !== affected) throw new GoogleCalendarError('cross_app_acknowledgement_required', 409);
   }
+  // The version guard ties this row to the one erased below.
+  const before = await account(env, userId);
   const changed = await env.DB.prepare(`UPDATE google_calendar_accounts SET version = version + 1, status = 'disconnected', google_subject = NULL, email = NULL, credential_ct = NULL, credential_dek = NULL, credential_iv = NULL, scopes_json = '[]', credential_revision = credential_revision + 1, updated_at = ? WHERE user_id = ? AND version = ?${guard ? ' AND (SELECT COUNT(*) FROM google_calendar_app_authorizations WHERE user_id = ?) = ?' : ''}`)
     .bind(...[Date.now(), userId, expectedVersion, ...(guard ? [userId, affected] : [])]).run();
   if (!changed.meta.changes) throw new GoogleCalendarError('connection_changed', 409);
-  return { disconnected: true };
+  return { disconnected: true, provider_revoked: await revokeErasedGrant(env, before!) };
 }
 
 interface GoogleConnectionApp {

@@ -303,7 +303,7 @@ can read existing app grants but cannot connect accounts or create grants.
 | `conferences` | `grant_id`, `event_id`, `meeting_code`, `starts_at`, `ends_at` (epoch ms), optional `page_token`. Requires the exact live event and a completed meeting in the last 28 days. |
 | `participants`, `sessions` | `grant_id`, `resource`, `receipt` from the preceding list, optional `page_token`. |
 | `disconnect_app` | User required; `expected_version` is the app's `authorization_version`. Removes only this app's authorization, grants and pending consent. |
-| `disconnect_account` | Authorized user required; `expected_version`. Erases the platform account credential and invalidates all its app grants. If any other app is authorized, `acknowledged_apps` must equal `status.authorized_apps`, sent after showing the user that every app loses Google; otherwise `cross_app_acknowledgement_required` (409). An app connected after the warning makes it fail closed with `connection_changed`. |
+| `disconnect_account` | Authorized user required; `expected_version`. Erases the platform account credential and invalidates all its app grants. If any other app is authorized, `acknowledged_apps` must equal `status.authorized_apps`, sent after showing the user that every app loses Google; otherwise `cross_app_acknowledgement_required` (409). An app connected after the warning makes it fail closed with `connection_changed`. Returns `disconnected` and `provider_revoked` (see below). |
 
 ### Connection management by the person (#537)
 
@@ -316,12 +316,24 @@ machine or unproven credential gets `personal_sign_in_required`.
 | --- | --- |
 | `GET /connections` | The shared account (`email`, `version`) and each app that can use it: `app_id`, `name`, `capabilities`, `authorization_version`, `consent_version`, `consented_at` and `legacy` (access that predates platform consent, shown without a consent receipt). Includes the cross-app `warning`. |
 | `POST /connections/apps/:appId/revoke` | `{ expected_authorization_version }`. Revokes that one app's authorization, grants and pending consent. Other apps and the shared account are untouched, and the app can ask to connect again. |
-| `POST /connections/disconnect` | `{ expected_version, acknowledged_apps }`. Disconnects the shared Google account for **every** app. Needs a recent sign-in, and `acknowledged_apps` must equal the number of app authorizations that will end (checked again inside the update, so an app connected after the warning fails closed). |
+| `POST /connections/disconnect` | `{ expected_version, acknowledged_apps }`. Disconnects the shared Google account for **every** app. Needs a recent sign-in, and `acknowledged_apps` must equal the number of app authorizations that will end (checked again inside the update, so an app connected after the warning fails closed). Returns `disconnected` and `provider_revoked`. |
 
-Neither route deletes records an app already saved, and neither calls Google to
-revoke the provider-side grant: the platform credential is erased, but the person
-can also remove PAS at myaccount.google.com. That provider-side revocation, and
-a hosted screen over these routes, remain open under #537.
+Neither route deletes records an app already saved. A hosted screen over these
+routes remains open under #537.
+
+Every shared-account disconnect (this route, the `disconnect_account` operation
+and the consent page) erases the platform credential first, then asks Google to
+revoke the grant (#727). The local disconnect stands whatever Google answers.
+`provider_revoked` is `true` when Google confirmed the revocation or no longer
+recognised the token. It is `false` when Google failed or timed out, the stored
+credential could not be read, or another PAS account is connected to the same
+Google identity. Google's revocation covers the person's whole grant to PAS, so
+in that last case PAS does not call Google, to keep the other account working.
+When it is `false`, point the person to https://myaccount.google.com/connections.
+Removing PAS there ends access for every PAS account using that Google identity.
+Because Google sign-in to PAS uses the same Google client, Google may ask the
+person to approve PAS again at their next Google sign-in. Revoking a single app
+never calls Google, because other apps may use the shared grant.
 
 The public callback only forwards code/state to the pinned app origin; the app
 posts them to its authenticated worker for `complete`. Remove the code from SPA

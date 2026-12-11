@@ -137,9 +137,9 @@ googleCalendarRoutes.post('/connectors/google-calendar/consent', async c => {
     if (body.get('csrf') !== await hashState(`${getCookie(c, cookieName(pending))}:${state}:approve`)) throw new GoogleCalendarError('invalid_csrf', 403);
     if (body.get('decision') === 'disconnect_all') {
       if (body.get('confirm_global') !== 'yes') throw new GoogleCalendarError('confirmation_required', 403);
-      await disconnectGoogleAccount(c.env, pending.user_id, Number(body.get('expected_version')));
+      const { provider_revoked } = await disconnectGoogleAccount(c.env, pending.user_id, Number(body.get('expected_version')));
       deleteCookie(c, cookieName(pending), { path: '/', secure: true });
-      return page(c, html`<h1>Google disconnected</h1><p>Google access has stopped for all of your Pro apps. Records already saved by apps have not been deleted.</p><a class="button" href="${pending.return_to}">Return to your app</a><p>Start a new connection there to choose a different Google account.</p>`);
+      return page(c, html`<h1>Google disconnected</h1><p>Google access has stopped for all of your Pro apps. Records already saved by apps have not been deleted.</p>${provider_revoked ? '' : html`<p>Google did not confirm that it removed ProAppStore from your Google Account. You can check and remove it in <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">your Google Account connections</a>. Removing it there ends access for every ProAppStore account connected to that Google account.</p>`}<a class="button" href="${pending.return_to}">Return to your app</a><p>Start a new connection there to choose a different Google account.</p>`);
     }
     if (body.get('decision') === 'deny') {
       await c.env.DB.prepare('DELETE FROM google_calendar_oauth_states WHERE state_hash = ?').bind(await hashState(state)).run();

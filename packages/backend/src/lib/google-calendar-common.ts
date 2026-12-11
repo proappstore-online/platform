@@ -66,6 +66,9 @@ export async function googleJson(url: URL | string, init: RequestInit = {}): Pro
   try { response = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(10_000) }); }
   catch { throw new GoogleCalendarError('google_unavailable', 502); }
   if (!response.ok) throw new GoogleCalendarError(({ 400: 'google_auth', 401: 'google_auth', 403: 'google_forbidden', 404: 'google_not_found', 409: 'google_conflict', 410: 'google_gone', 412: 'google_precondition_failed', 429: 'google_rate_limited' } as Record<number, string>)[response.status] ?? 'google_unavailable', 502);
+  return boundedJson(response);
+}
+async function boundedJson(response: Response): Promise<Record<string, any>> {
   const reader = response.body?.getReader();
   if (!reader) throw new GoogleCalendarError('google_invalid_response', 502);
   const chunks: Uint8Array[] = []; let size = 0;
@@ -83,4 +86,15 @@ export async function googleJson(url: URL | string, init: RequestInit = {}): Pro
     if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
     return result;
   } catch { throw new GoogleCalendarError('google_invalid_response', 502); }
+}
+
+/**
+ * True only when Google confirmed the grant is gone, including a refresh token it no longer recognises.
+ * Never throws: the caller has already disconnected locally. The token travels only in the form body.
+ */
+export async function revokeGoogleToken(token: string): Promise<boolean> {
+  try {
+    const response = await fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token }), redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    return response.ok || (response.status === 400 && (await boundedJson(response)).error === 'invalid_token');
+  } catch { return false; }
 }

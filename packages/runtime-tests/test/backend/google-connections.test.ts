@@ -1,7 +1,8 @@
-import { SELF, env as providedEnv } from 'cloudflare:test';
+import { SELF, env as providedEnv, fetchMock } from 'cloudflare:test';
 import { credentialContext, mintSession } from '@proappstore/build-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../../backend/src/types';
+import { sealCredential } from '../../../backend/src/lib/google-calendar-credentials';
 import { BASE, resetTables, seedApp, seedUser } from './helpers';
 
 const env = providedEnv as unknown as Env;
@@ -26,7 +27,8 @@ const authorized = async () => (await env.DB.prepare('SELECT app_id FROM google_
 beforeEach(async () => {
   await clear();
   await seedUser(USER, 'person');
-  await env.DB.prepare("INSERT INTO google_calendar_accounts (user_id, version, status, google_subject, email, credential_ct, updated_at) VALUES (?, 1, 'connected', '123456', 'person@example.test', ?, 1)").bind(USER, new Uint8Array([1])).run();
+  const sealed = await sealCredential(env, { userId: USER, subject: '123456', version: 1, refreshToken: 'synthetic-refresh', accessToken: 'synthetic-access', expiresAt: 1 });
+  await env.DB.prepare("INSERT INTO google_calendar_accounts (user_id, version, status, google_subject, email, credential_ct, credential_dek, credential_iv, updated_at) VALUES (?, 1, 'connected', '123456', 'person@example.test', ?, ?, ?, 1)").bind(USER, sealed.keyCiphertext, sealed.dekWrapped, sealed.iv).run();
   for (const appId of ['alpha', 'beta']) {
     await seedApp(appId, USER);
     await env.DB.prepare("INSERT INTO app_connectors (app_id, name, kind, modes, events, created_at) VALUES (?, 'calendar', 'google_calendar', '[\"oauth\"]', '[]', 1)").bind(appId).run();
@@ -53,7 +55,11 @@ describe('Google connection management on workerd and real D1 (#537)', () => {
       expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps })).json()).toEqual({ error: 'cross_app_acknowledgement_required' });
     }
     expect(await authorized()).toEqual(['alpha', 'beta']);
-    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 2 })).json()).toEqual({ disconnected: true });
+    // #727: the stored credential reaches Google's real revocation shape, once, after the local erase.
+    fetchMock.activate(); fetchMock.disableNetConnect();
+    fetchMock.get('https://oauth2.googleapis.com').intercept({ path: '/revoke', method: 'POST', body: 'token=synthetic-refresh', headers: { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' } }).reply(200, {});
+    expect(await (await send('/disconnect', { expected_version: 1, acknowledged_apps: 2 })).json()).toEqual({ disconnected: true, provider_revoked: true });
+    fetchMock.assertNoPendingInterceptors();
     expect(await authorized()).toEqual([]);
     expect(await env.DB.prepare('SELECT status, credential_ct, version FROM google_calendar_accounts WHERE user_id = ?').bind(USER).first()).toEqual({ status: 'disconnected', credential_ct: null, version: 2 });
   });
