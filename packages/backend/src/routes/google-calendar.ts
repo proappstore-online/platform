@@ -19,7 +19,42 @@ const PREFIX = '/v1/connectors/google-calendar';
 const cookieName = (pending: OAuthState) => `__Host-pas_google_consent_${pending.state_hash}`;
 const base = (env: Env) => new URL(env.APP_BASE || 'https://api.proappstore.online').origin;
 const consentUrl = (state: string) => `${PREFIX}/consent?state=${encodeURIComponent(state)}`;
-const safeError = (c: Ctx) => c.html(html`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Google connection</title><main><h1>Start again from your app</h1><p>This connection request expired, changed, or could not be verified. Return to your app and connect again.</p></main>`, 400);
+type ConsentStep = 'consent' | 'sign_in' | 'approval' | 'callback';
+async function safeError(c: Ctx, error: unknown, step: ConsentStep) {
+  const code = error instanceof GoogleCalendarError ? error.code : 'request_unverified';
+  // No user IDs, request states, codes, URLs or provider responses enter logs.
+  console.warn('[google_connector_consent]', { step, code });
+  const descriptions: Record<string, [string, string]> = {
+    wrong_pas_account: ['Choose the same ProAppStore account', 'The account you chose is different from the one that started this connection. Sign in with the same account you use in your app.'],
+    recent_sign_in_required: ['Sign in again to connect Google', 'Confirm your account with a fresh sign-in before choosing Google access.'],
+    personal_sign_in_required: ['Confirm your own account', 'Use the connection page to sign in personally with the account you use in your app.'],
+    expired_or_used_callback: ['This connection request expired or was already used', 'Start a fresh connection from your app. Finish it in the same browser without reusing an old connection tab.'],
+    connector_contract_changed: ['The connection details changed', 'Your app updated its Google connection details. Start a fresh connection from the app to review the current request.'],
+    invalid_browser: ['Continue in the same browser', 'This browser could not confirm the connection you started. Return to your app and start again in the same browser.'],
+    platform_consent_required: ['Review Google access first', 'Return to the connection page and review the access you want to allow before continuing to Google.'],
+    consent_already_saved: ['Consent was already saved', 'Continue in the Google window you opened. If that window is unavailable, return to your app and start a fresh connection.'],
+  };
+  const [title, detail] = descriptions[code] ?? ['Start again from your app', 'This connection request could not be verified. Return to your app and connect again in the same browser.'];
+  const state = c.req.query('state') ?? '';
+  let returnTo: string | null = null, retry = false;
+  if (/^[A-Za-z0-9_-]{43}$/.test(state)) {
+    try {
+      // Even an expired request can offer its original, platform-validated app
+      // link. This is navigation only: it never restores a consent or grant.
+      const previous = await c.env.DB.prepare('SELECT app_id,return_to FROM google_calendar_oauth_states WHERE state_hash = ?').bind(await hashState(state)).first<{ app_id: string; return_to: string }>();
+      if (previous) {
+        const url = new URL(previous.return_to);
+        if (url.origin === `https://${previous.app_id}.proappstore.online` && !url.username && !url.password && !url.pathname.startsWith('/.pas/')) returnTo = url.href;
+      }
+      if (['wrong_pas_account', 'recent_sign_in_required', 'personal_sign_in_required', 'platform_consent_required'].includes(code)) {
+        const pending = await oauthState(c.env, state);
+        retry = pending.consented_at === null;
+      }
+    } catch { /* Unverified or unavailable recovery data never creates a link. */ }
+  }
+  c.status(400);
+  return page(c, html`<h1>${title}</h1><p role="alert">${detail}</p>${retry ? html`<a class="button" href="${consentUrl(state)}">Try sign-in again</a>` : ''}${returnTo ? html`<a class="button secondary" href="${returnTo}">Return to your app</a>` : ''}`);
+}
 
 // A top-level, PAS-owned surface: no cache, third-party scripts, framing or referrer leakage.
 googleCalendarRoutes.use('/connectors/google-calendar/*', async (c, next) => {
@@ -60,7 +95,7 @@ googleCalendarRoutes.get('/connectors/google-calendar/consent', async c => {
     const app = await c.env.DB.prepare('SELECT (SELECT name FROM submissions WHERE app_id = apps.id ORDER BY created_at DESC LIMIT 1) AS name FROM apps WHERE id = ?').bind(pending.app_id).first<{ name: string | null }>();
     const name = app?.name || pending.app_id;
     if (pending.consented_at !== null) {
-      if (pending.browser_verified_at === null) return safeError(c);
+      if (pending.browser_verified_at === null) return safeError(c, new GoogleCalendarError('invalid_browser'), 'consent');
       return page(c, html`<h1>Consent already saved</h1><p>Continue in the Google window, or start again from your app.</p>`);
     }
     if (!await browserMatches(c, pending)) {
@@ -70,18 +105,18 @@ googleCalendarRoutes.get('/connectors/google-calendar/consent', async c => {
     }
     const csrf = await hashState(`${getCookie(c, cookieName(pending))}:${state}:approve`);
     return googleAccessPage(c, { pending, name, action: consentUrl(state), csrf, shared: await account(c.env, pending.user_id) });
-  } catch { return safeError(c); }
+  } catch (error) { return safeError(c, error, 'consent'); }
 });
 
 googleCalendarRoutes.get('/connectors/google-calendar/session', async c => {
   try {
     const state = c.req.query('state') ?? '', code = c.req.query('code');
-    if (!code) return safeError(c);
+    if (!code) return safeError(c, new GoogleCalendarError('recent_sign_in_required'), 'sign_in');
     const session = await redeemExchangeCode(c.env, code), claims = session && await verifySession(session, c.env.SESSION_SIGNING_KEY);
-    if (!claims) return safeError(c);
+    if (!claims) return safeError(c, new GoogleCalendarError('recent_sign_in_required'), 'sign_in');
     await bindBrowser(c, state, { uid: claims.uid, authTime: claims.auth_time, authMethod: claims.auth_method, context: parseCredentialContext(claims.cred), via: claims.via });
     return c.redirect(consentUrl(state), 302);
-  } catch { return safeError(c); }
+  } catch (error) { return safeError(c, error, 'sign_in'); }
 });
 googleCalendarRoutes.post('/connectors/google-calendar/session', async c => {
   try {
@@ -96,7 +131,8 @@ googleCalendarRoutes.post('/connectors/google-calendar/consent', async c => {
   try {
     requireOrigin(c);
     const state = c.req.query('state') ?? '', pending = await oauthState(c.env, state);
-    if (!await browserMatches(c, pending) || pending.consented_at !== null) throw new GoogleCalendarError('invalid_browser', 403);
+    if (!await browserMatches(c, pending)) throw new GoogleCalendarError('invalid_browser', 403);
+    if (pending.consented_at !== null) throw new GoogleCalendarError('consent_already_saved', 403);
     const body = await c.req.formData();
     if (body.get('csrf') !== await hashState(`${getCookie(c, cookieName(pending))}:${state}:approve`)) throw new GoogleCalendarError('invalid_csrf', 403);
     if (body.get('decision') === 'disconnect_all') {
@@ -121,7 +157,7 @@ googleCalendarRoutes.post('/connectors/google-calendar/consent', async c => {
       .bind(JSON.stringify(selected), accepted, await hashState(state), pending.browser_hash, accepted).run();
     if (!saved.meta.changes) throw new GoogleCalendarError('expired_or_used_callback', 409);
     return c.redirect(await googleAuthorizationUrl(c.env, state, { ...pending, capabilities_json: JSON.stringify(selected), consented_at: accepted }), 302);
-  } catch { return safeError(c); }
+  } catch (error) { return safeError(c, error, 'approval'); }
 });
 
 /** No token exchange here: the initiating app/user still completes the one-use callback. */
@@ -129,7 +165,8 @@ googleCalendarRoutes.get('/connectors/google-calendar/callback', async c => {
   c.header('Referrer-Policy', 'no-referrer');
   try {
     const state = c.req.query('state') ?? '', pending = await oauthState(c.env, state);
-    if (pending.consented_at === null || !await browserMatches(c, pending)) return safeError(c);
+    if (!await browserMatches(c, pending)) return safeError(c, new GoogleCalendarError('invalid_browser'), 'callback');
+    if (pending.consented_at === null) return safeError(c, new GoogleCalendarError('platform_consent_required'), 'callback');
     const destination = new URL(pending.callback_url), code = c.req.query('code');
     if (c.req.query('error')) destination.searchParams.set('error', 'google_cancelled');
     else if (code && code.length <= 4096) destination.searchParams.set('code', code);
@@ -137,7 +174,7 @@ googleCalendarRoutes.get('/connectors/google-calendar/callback', async c => {
     destination.searchParams.set('state', state);
     deleteCookie(c, cookieName(pending), { path: '/', secure: true });
     return c.redirect(destination.href, 302);
-  } catch { return safeError(c); }
+  } catch (error) { return safeError(c, error, 'callback'); }
 });
 
 /**

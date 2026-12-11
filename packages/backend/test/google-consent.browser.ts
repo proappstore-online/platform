@@ -31,17 +31,21 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
     });
     const temporary = await mkdtemp(join(tmpdir(), 'pas-consent-'));
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(temporary, 'key.pem'), '-out', join(temporary, 'cert.pem'), '-days', '1', '-subj', '/CN=localhost'], { stdio: 'ignore' });
-    let API = 'https://127.0.0.1', googleUrl: URL | null = null;
+    let API = 'https://127.0.0.1', googleUrl: URL | null = null, consentPosts = 0;
     const server = createServer({ key: await readFile(join(temporary, 'key.pem')), cert: await readFile(join(temporary, 'cert.pem')) }, async (req, res) => {
       try {
         const chunks: Buffer[] = []; for await (const part of req) chunks.push(Buffer.from(part));
         const headers = new Headers(); for (const [key, value] of Object.entries(req.headers)) if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(',') : value);
+        if (req.method === 'POST' && req.url?.startsWith('/v1/connectors/google-calendar/consent?')) consentPosts++;
         const response = await router.request(API + req.url, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method ?? '') ? undefined : Buffer.concat(chunks) }, env);
         const destination = response.headers.get('Location');
         if (destination?.startsWith('https://accounts.google.com/')) {
           expect(response.status).toBe(302); googleUrl = new URL(destination);
           // Inspect the real handoff but never make a real Google OAuth request.
           res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<h1>Test Google authorization</h1>'); return;
+        }
+        if (destination?.startsWith('https://reference.proappstore.online/callback?error=google_cancelled')) {
+          res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<h1>Test cancelled connection</h1>'); return;
         }
         res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(Buffer.from(await response.arrayBuffer()));
       } catch (error) { res.writeHead(500); res.end(String(error)); }
@@ -79,7 +83,14 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       await page.getByRole('checkbox', { name: 'Read related Google Meet records' }).uncheck();
       await mkdir('artifacts/google-consent', { recursive: true });
       await page.screenshot({ path: `artifacts/google-consent/${engine}-${width}.png`, fullPage: true, caret: 'initial' });
-      await page.getByRole('button', { name: 'Continue to Google' }).click();
+      await page.locator('form[data-consent]').evaluate((form, useDefault) => {
+        const current = form as HTMLFormElement;
+        const button = current.querySelector<HTMLButtonElement>('button[value=allow]')!;
+        // Default/keyboard submission and a rapid second activation both keep
+        // the decision value and send only one native POST.
+        if (useDefault) current.requestSubmit(); else current.requestSubmit(button);
+        current.requestSubmit(button);
+      }, width === 320);
       await browserExpect(page.getByRole('heading', { name: 'Test Google authorization' })).toBeVisible();
       expect(googleUrl!.searchParams.get('scope')).toContain('calendar.events.readonly');
       expect(googleUrl!.searchParams.get('scope')).not.toContain('meetings.space');
@@ -88,6 +99,18 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       const receipt = db.sql.prepare('SELECT capabilities_json,consented_at FROM google_calendar_oauth_states').get()!;
       expect(receipt.capabilities_json).toBe('["calendar.read"]');
       expect(receipt.consented_at).toBeTypeOf('number');
+      expect(consentPosts).toBe(1);
+      const cancelled = await beginGoogleOAuth(env, 'reference', 'gh:1', '/callback', '/');
+      await page.goto(cancelled.authorization_url);
+      await page.getByText('Use email or username', { exact: true }).click();
+      await page.getByLabel('Email or username').fill('person@example.test');
+      await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await browserExpect(page.getByRole('heading', { name: 'Choose access' })).toBeVisible();
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await browserExpect(page.getByRole('heading', { name: 'Test cancelled connection' })).toBeVisible();
+      expect(consentPosts).toBe(2);
+      expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_oauth_states').get()!.n).toBe(1);
     } finally { await browser.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(temporary, { recursive: true, force: true }); }
   });
 }

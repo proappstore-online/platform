@@ -62,6 +62,24 @@ document.querySelector('#credentials')?.addEventListener('submit', async event =
     button.disabled = false;
   }
 });`;
+// A native form submits the activated button's name/value. Retain that value
+// before disabling buttons so a fast second click cannot replace the first
+// navigation with an already-used consent error.
+const consentScript = `
+for (const form of document.querySelectorAll('form[data-consent]')) {
+  form.addEventListener('submit', event => {
+    if (form.dataset.submitting === 'true') { event.preventDefault(); return; }
+    form.dataset.submitting = 'true';
+    const submitter = event.submitter || form.querySelector('button[name=decision][value=allow]');
+    if (submitter?.name) {
+      const value = document.createElement('input');
+      value.type = 'hidden'; value.name = submitter.name; value.value = submitter.value;
+      value.dataset.submissionValue = 'true'; form.append(value);
+    }
+    for (const button of form.querySelectorAll('button')) button.disabled = true;
+  });
+}
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });`;
 export function googleConsentPage(c: Ctx, body: ReturnType<typeof html>, script = '') {
   const nonce = randomState();
   c.header('Content-Security-Policy', `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
@@ -91,13 +109,13 @@ export function googleAccessPage(c: Ctx, { pending, name, action, csrf, shared }
   const disclosure = googleDisclosure(JSON.parse(pending.disclosure_json!));
   const capabilities = googleCapabilities(JSON.parse(pending.capabilities_json));
   const changeAccount = shared?.status === 'connected' ? html`<details><summary>Use a different Google account</summary><p>Google is currently connected as ${shared.email}. Changing this shared account first disconnects Google from every Pro app.</p>
-      <form method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="decision" value="disconnect_all"><input type="hidden" name="expected_version" value="${shared.version}"><label><input type="checkbox" name="confirm_global" value="yes" required>Disconnect Google for all of my apps</label>
+      <form data-consent method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="decision" value="disconnect_all"><input type="hidden" name="expected_version" value="${shared.version}"><label><input type="checkbox" name="confirm_global" value="yes" required>Disconnect Google for all of my apps</label>
       <button class="secondary">Disconnect all apps</button></form>
       </details>` : '';
   return googleConsentPage(c, html`<h1>Connect Google to ${name}</h1>
       <p class="muted">${new URL(pending.callback_url).origin}</p>
       <p>${disclosure.purpose}</p>
-      <form method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><div class="card">
+      <form data-consent method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><div class="card">
       <h2>Choose access</h2><label><input type="checkbox" name="capability" value="calendar.read" checked required>Read calendars and events</label>
       <p class="muted">List calendars so you can select one, then read its meeting titles, times and links. ${capabilities.includes('calendar.write') ? 'Editing needs the separate choice below.' : 'No editing.'}</p>${capabilities.includes('meet.read') ? html`<label><input type="checkbox" name="capability" value="meet.read" checked>Read related Google Meet records</label>
       <p class="muted">Participant identities and names, conference times, and join/leave sessions. Meet data must not be collected for performance tracking or user evaluation.</p>` : ''}${capabilities.includes('calendar.write') ? html`<label><input type="checkbox" name="capability" value="calendar.write">Create and update calendar events</label>
@@ -106,5 +124,5 @@ export function googleAccessPage(c: Ctx, { pending, name, action, csrf, shared }
       <h2>How long it is kept</h2><p>${disclosure.retention}</p>
       <p><a href="${new URL(disclosure.privacy_path, pending.callback_url).href}" target="_blank" rel="noopener noreferrer">App privacy</a> · <a href="${new URL(disclosure.deletion_path, pending.callback_url).href}" target="_blank" rel="noopener noreferrer">Delete saved app data</a></p>
       <p class="muted">PAS keeps encrypted Google credentials. This app receives only the access you choose. Disconnecting stops future access; it does not erase records the app already saved. Connecting this app will not disconnect your other apps.</p>
-      <button name="decision" value="allow">Continue to Google</button><button class="secondary" name="decision" value="deny" formnovalidate>Cancel</button></form>${changeAccount}`);
+      <button name="decision" value="allow">Continue to Google</button><button class="secondary" name="decision" value="deny" formnovalidate>Cancel</button></form>${changeAccount}`, consentScript);
 }
