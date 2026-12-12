@@ -1,3 +1,7 @@
+---
+description: "Connect separate Google booking accounts within app contexts while preserving existing shared Google access."
+---
+
 # ADR-021: Optional app-context Google identities
 
 **Status:** Accepted for implementation under #733; qualifies ADR-014 decisions 1 and 2 for explicit context connections. Its existing shared-account behavior is unchanged.
