@@ -4,16 +4,19 @@ import { openSecret, sealSecret } from './encryption.js';
 import { GoogleCalendarError, googleJson, requireGoogleConfiguration, revokeGoogleToken } from './google-calendar-common.js';
 
 interface Account {
-  user_id: string; version: number; status: string; email: string | null; google_subject: string | null;
+  app_id?: string; context_key?: string; user_id: string; version: number; status: string; email: string | null; google_subject: string | null;
   credential_ct: unknown; credential_dek: unknown; credential_iv: unknown; credential_revision: number; scopes_json: string;
 }
-interface Credential { userId: string; subject: string; version: number; refreshToken: string; accessToken: string; expiresAt: number }
-export const account = (env: Env, userId: string) => env.DB.prepare('SELECT * FROM google_calendar_accounts WHERE user_id = ?').bind(userId).first<Account>();
+interface Credential { appId?: string; contextKey?: string; userId: string; subject: string; version: number; refreshToken: string; accessToken: string; expiresAt: number }
+export interface GoogleContext { appId: string; contextKey: string }
+export const account = (env: Env, userId: string, context?: GoogleContext) => context
+  ? env.DB.prepare('SELECT * FROM google_calendar_context_accounts WHERE app_id = ? AND user_id = ? AND context_key = ?').bind(context.appId, userId, context.contextKey).first<Account>()
+  : env.DB.prepare('SELECT * FROM google_calendar_accounts WHERE user_id = ?').bind(userId).first<Account>();
 export async function sealCredential(env: Env, credential: Credential) { return sealSecret(JSON.stringify(credential), env.APP_SECRET_KEK!); }
 
 async function openCredential(env: Env, row: Account): Promise<Credential> {
   const credential: Credential = JSON.parse(await openSecret({ keyCiphertext: toUint8(row.credential_ct), dekWrapped: toUint8(row.credential_dek), iv: toUint8(row.credential_iv) }, env.APP_SECRET_KEK!));
-  if (credential.userId !== row.user_id || credential.subject !== row.google_subject || credential.version !== row.version || !credential.refreshToken) throw new Error();
+  if (credential.appId !== row.app_id || credential.contextKey !== row.context_key || credential.userId !== row.user_id || credential.subject !== row.google_subject || credential.version !== row.version || !credential.refreshToken) throw new Error();
   return credential;
 }
 
@@ -25,32 +28,43 @@ async function openCredential(env: Env, row: Account): Promise<Credential> {
 export async function revokeErasedGrant(env: Env, erased: Account): Promise<boolean> {
   try {
     const { refreshToken } = await openCredential(env, erased);
-    const stillUsed = await env.DB.prepare("SELECT 1 AS used FROM google_calendar_accounts WHERE google_subject = ? AND status = 'connected'").bind(erased.google_subject).first();
+    const stillUsed = await env.DB.prepare("SELECT 1 AS used FROM google_calendar_accounts WHERE google_subject = ? AND status = 'connected' UNION ALL SELECT 1 AS used FROM google_calendar_context_accounts WHERE google_subject = ? AND status = 'connected'").bind(erased.google_subject, erased.google_subject).first();
     return !stillUsed && await revokeGoogleToken(refreshToken);
   } catch { return false; }
 }
 
 /** Credentials remain platform-held. A refresh may never overwrite a newer consent. */
-export async function accountToken(env: Env, userId: string, expectedVersion?: number, attempt = 0): Promise<string> {
+export async function accountToken(env: Env, userId: string, expectedVersion?: number, attempt = 0, context?: GoogleContext): Promise<string> {
   requireGoogleConfiguration(env);
-  const row = await account(env, userId);
+  const row = await account(env, userId, context);
   if (!row || row.status !== 'connected' || (expectedVersion !== undefined && row.version !== expectedVersion)) throw new GoogleCalendarError('reconnect_required', 409);
   let credential: Credential;
   try { credential = await openCredential(env, row); }
   catch { throw new GoogleCalendarError('reconnect_required', 409); }
   if (credential.expiresAt > Date.now() + 60_000 && credential.accessToken) return credential.accessToken;
-  const token = await googleJson('https://oauth2.googleapis.com/token', {
-    method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, grant_type: 'refresh_token', refresh_token: credential.refreshToken }),
-  });
+  let token: Record<string, any>;
+  try {
+    token = await googleJson('https://oauth2.googleapis.com/token', {
+      method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, grant_type: 'refresh_token', refresh_token: credential.refreshToken }),
+    });
+  } catch(error) {
+    if(context && error instanceof GoogleCalendarError && error.code === 'google_auth') {
+      // A rejected context refresh cannot leave a usable credential. The revision
+      // guard keeps a concurrent new consent intact; no Google-wide revoke occurs.
+      await env.DB.prepare(`UPDATE google_calendar_context_accounts SET status='disconnected',version=version+1,authorization_version=authorization_version+1,credential_revision=credential_revision+1,google_subject=NULL,email=NULL,credential_ct=NULL,credential_dek=NULL,credential_iv=NULL,scopes_json='[]',capabilities_json='[]',updated_at=? WHERE app_id=? AND user_id=? AND context_key=? AND version=? AND credential_revision=?`)
+        .bind(Date.now(),context.appId,userId,context.contextKey,row.version,row.credential_revision).run();
+    }
+    throw error;
+  }
   if (typeof token.access_token !== 'string' || !token.access_token) throw new GoogleCalendarError('google_invalid_response', 502);
   if (typeof token.scope === 'string' && !(JSON.parse(row.scopes_json) as string[]).every(s => token.scope.split(' ').includes(s))) throw new GoogleCalendarError('missing_google_permissions');
   credential.accessToken = token.access_token;
   credential.expiresAt = Date.now() + Math.min(Number(token.expires_in) || 0, 3600) * 1000;
   const sealed = await sealCredential(env, credential);
-  const saved = await env.DB.prepare("UPDATE google_calendar_accounts SET credential_ct = ?, credential_dek = ?, credential_iv = ?, credential_revision = credential_revision + 1 WHERE user_id = ? AND version = ? AND credential_revision = ? AND status = 'connected'")
-    .bind(sealed.keyCiphertext, sealed.dekWrapped, sealed.iv, userId, row.version, row.credential_revision).run();
+  const saved = await env.DB.prepare(`UPDATE ${context ? 'google_calendar_context_accounts' : 'google_calendar_accounts'} SET credential_ct = ?, credential_dek = ?, credential_iv = ?, credential_revision = credential_revision + 1 WHERE user_id = ? AND version = ? AND credential_revision = ? AND status = 'connected'${context ? ' AND app_id = ? AND context_key = ?' : ''}`)
+    .bind(sealed.keyCiphertext, sealed.dekWrapped, sealed.iv, userId, row.version, row.credential_revision, ...(context ? [context.appId, context.contextKey] : [])).run();
   if (!saved.meta.changes) {
-    if (!attempt) return accountToken(env, userId, row.version, 1);
+    if (!attempt) return accountToken(env, userId, row.version, 1, context);
     throw new GoogleCalendarError('connection_changed', 409);
   }
   return credential.accessToken;

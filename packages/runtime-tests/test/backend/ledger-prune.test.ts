@@ -52,7 +52,7 @@ describe('rate-limit ledger retention against real D1', () => {
       maps_usage: 0, sms_usage: 0, notification_log: 0, webhook_deliveries: 0, webhook_deliveries_orphaned: 0,
       app_proxy_usage: 0, app_proxy_usage_user: 0, ai_daily_budget: 0, license_validate_attempts: 0, provision_attempts: 0,
       scheduled_action_runs: 0, app_hook_deliveries: 0, app_worker_usage: 0, app_worker_invocations: 0,
-      app_worker_deploys: 0, app_metric_buckets: 0, google_calendar_grants: 0, google_calendar_oauth_states: 0,
+      app_worker_deploys: 0, app_metric_buckets: 0, google_calendar_grants: 0, google_calendar_oauth_states: 0, google_calendar_context_grants: 0, google_calendar_context_oauth_states: 0,
     });
     expect(await count('maps_usage')).toBe(1);
   });
@@ -270,7 +270,7 @@ describe('Google connector retention against real D1', () => {
   const HOUR = 3_600_000;
   const ACTIVE = '00000000-0000-4000-8000-000000000001';
   const clear = async () => {
-    for (const t of ['google_calendar_grants', 'google_calendar_oauth_states', 'google_calendar_app_authorizations', 'google_calendar_accounts', 'app_connectors']) await env.DB.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ['google_calendar_context_grants', 'google_calendar_context_oauth_states', 'google_calendar_context_accounts', 'google_calendar_grants', 'google_calendar_oauth_states', 'google_calendar_app_authorizations', 'google_calendar_accounts', 'app_connectors']) await env.DB.prepare(`DELETE FROM ${t}`).run();
   };
   const addGrant = (id: string, createdAt: number, revokedAt: number | null) => env.DB.prepare(
     "INSERT INTO google_calendar_grants (id, app_id, user_id, account_version, calendar_id, calendar_name, created_at, revoked_at) VALUES (?, 'prune-cal', ?, 1, 'team@example.test', 'Team', ?, ?)",
@@ -306,6 +306,21 @@ describe('Google connector retention against real D1', () => {
     const again = await (await prune()).json() as { ledgerRowsDeleted: Record<string, number> };
     expect(again.ledgerRowsDeleted).toMatchObject({ google_calendar_grants: 0 });
     expect(await grants()).toEqual([ACTIVE]);
+  });
+
+  it('keeps old active context grants usable, deletes revoked ones and expires booking-email requests after a day', async () => {
+    const now=Date.now(),context='brand:retention',active='00000000-0000-4000-8000-000000000002';
+    await env.DB.prepare("INSERT INTO google_calendar_context_accounts (app_id,user_id,context_key,version,status,google_subject,email,updated_at,authorization_version,capabilities_json) VALUES ('prune-cal',?, ?,1,'connected','733','booking@example.test',1,1,'[\"calendar.read\"]')").bind(USER,context).run();
+    const grant=(id:string,revoked:number|null)=>env.DB.prepare("INSERT INTO google_calendar_context_grants (id,app_id,user_id,context_key,account_version,authorization_version,calendar_id,calendar_name,created_at,revoked_at) VALUES (?,'prune-cal',?,?,1,1,'team@example.test','Team',?,?)").bind(id,USER,context,now-400*24*HOUR,revoked).run();
+    await grant(active,null);await grant('revoked-context',now);
+    const request=(id:string,expires:number,consumed:number|null=null)=>env.DB.prepare("INSERT INTO google_calendar_context_oauth_states (state_hash,app_id,user_id,context_key,email_hint,account_version,callback_url,return_to,expires_at,consumed_at,capabilities_json,contract_hash) VALUES (?,'prune-cal',?,?,'booking@example.test',1,'https://prune-cal.proappstore.online/cb','https://prune-cal.proappstore.online/',?,?,'[\"calendar.read\"]','legacy')").bind(id,USER,context,expires,consumed).run();
+    await request('pending-context',now+600000);await request('recent-context',now-1000);await request('expired-context',now-24*HOUR-60000);await request('used-old-context',now-60*24*HOUR,now-60*24*HOUR-60000);
+    const body=await(await prune()).json() as {ledgerRowsDeleted:Record<string,number>;ledgerErrors:Record<string,string>};
+    expect(body.ledgerErrors).toEqual({});expect(body.ledgerRowsDeleted).toMatchObject({google_calendar_context_grants:1,google_calendar_context_oauth_states:2});
+    expect((await env.DB.prepare('SELECT id FROM google_calendar_context_grants').all<{id:string}>()).results).toEqual([{id:active}]);
+    expect(await activeGrant(env as unknown as Env,'prune-cal',active,'calendar.read',context)).toMatchObject({id:active,context_key:context,calendar_id:'team@example.test'});
+    expect((await env.DB.prepare('SELECT state_hash,email_hint FROM google_calendar_context_oauth_states ORDER BY state_hash').all<{state_hash:string;email_hint:string}>()).results).toEqual([{state_hash:'pending-context',email_hint:'booking@example.test'},{state_hash:'recent-context',email_hint:'booking@example.test'}]);
+    const again=await(await prune()).json() as {ledgerRowsDeleted:Record<string,number>};expect(again.ledgerRowsDeleted).toMatchObject({google_calendar_context_grants:0,google_calendar_context_oauth_states:0});
   });
 
   it('deletes requests expired for over a day and keeps newer and pending ones', async () => {

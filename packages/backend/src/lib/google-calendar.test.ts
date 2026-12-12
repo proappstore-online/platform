@@ -45,6 +45,8 @@ async function approve(state: string, capabilities = ['calendar.read', 'meet.rea
   const content = await page.text();
   expect(page.status, content).toBe(200);
   expect(content).toContain('name="csrf"');
+  const contextState=db.sql.prepare('SELECT email_hint FROM google_calendar_context_oauth_states WHERE state_hash=?').get(await hashState(state));
+  if(contextState) { expect(content).toContain('Separate booking account'); expect(content).toContain(contextState.email_hint); expect(content).not.toContain('Disconnect shared Google account'); }
   const csrf = content.match(/name="csrf" value="([^"]+)"/)![1]!;
   const body = new FormData(); body.set('csrf', csrf); body.set('decision', 'allow');
   for (const capability of capabilities) body.append('capability', capability);
@@ -783,7 +785,7 @@ it.each([true, false])('the platform global-disconnect control requires explicit
   const session = await consentRouter.request(`${API}/v1/connectors/google-calendar/session?state=${state}`, { method: 'POST', headers: { Origin: API, Authorization: `Bearer ${token}` } }, env);
   const cookie = session.headers.get('Set-Cookie')!.split(';')[0]!;
   const content = await (await consentRouter.request(`${API}${consentUrlForTest(state)}`, { headers: { Cookie: cookie } }, env)).text();
-  expect(content).toContain('Disconnect Google for all of my apps');
+  expect(content).toContain('Disconnect the shared Google account for apps using it');
   const body = new FormData(); body.set('decision', 'disconnect_all'); body.set('expected_version', '1'); body.set('csrf', content.match(/name="csrf" value="([^"]+)"/)![1]!);
   const submit = () => consentRouter.request(`${API}${consentUrlForTest(state)}`, { method: 'POST', headers: { Origin: API, Cookie: cookie }, body }, env);
   expect((await submit()).status).toBe(400);
@@ -822,7 +824,7 @@ describe('user connection management (#537)', () => {
     const response = await (await connections())('');
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      account: { email: 'organizer@example.test', version: 1 }, warning: expect.stringContaining('every app listed here'),
+      account: { email: 'organizer@example.test', version: 1 }, warning: expect.stringContaining('apps listed under it'),
       apps: [{ app_id: 'hiring', capabilities: ['calendar.read'], authorization_version: 1, consent_version: 2, legacy: false },
         { app_id: 'other', capabilities: ['calendar.read', 'meet.read'], authorization_version: 1, legacy: false }],
     });
@@ -1167,5 +1169,145 @@ describe('explicit app-owned Calendar event writes (#724)', () => {
     expect(pages.map(url => url.searchParams.get('showHidden'))).toEqual(['true', 'true']);
     expect(pages.map(url => url.searchParams.get('pageToken'))).toEqual(['', 'shared-page']);
     expect(c.writes()).toBe(0);
+  });
+});
+
+describe('app-context Google booking identities (#733)', () => {
+  const key='brand:org:bb', otherKey='brand:org:other';
+  async function scopedConnect(context_key=key, email='booking@example.test', subject='987654') {
+    const start=await call({operation:'start',callback_path:'/callback',return_to:'/settings',context_key,email_hint:email});
+    expect(start.authorization_url).toBeTypeOf('string');
+    const state=new URL(start.authorization_url as string).searchParams.get('state')!;
+    const accepted=await approve(state);
+    expect(accepted.url.searchParams.get('login_hint')).toBe(email);
+    fetcher.mockImplementation(async (raw:URL|string,init?:RequestInit)=>new URL(raw).pathname.endsWith('/userinfo')?Response.json({sub:subject,email,email_verified:true}):provider(raw,init));
+    expect(await call({operation:'complete',state,code:'context-code'})).toMatchObject({email});
+    return state;
+  }
+  async function scopedGrant(context_key=key) {
+    const g=await call({operation:'grant',context_key,calendar_id:'team@example.test'});
+    expect(g.grant_id).toBeTypeOf('string');return g.grant_id as string;
+  }
+  it('connects a separate Google identity without replacing shared credentials or other app/brand grants',async()=>{
+    const sharedGrant=await grant();
+    const before=db.sql.prepare('SELECT * FROM google_calendar_accounts WHERE user_id=?').get(USER);
+    await scopedConnect();const own=await scopedGrant();
+    await scopedConnect(otherKey,'another@example.test','777777');const other=await scopedGrant(otherKey);
+    expect(db.sql.prepare('SELECT * FROM google_calendar_accounts WHERE user_id=?').get(USER)).toEqual(before);
+    expect(await call({operation:'grant_status',grant_id:sharedGrant})).toMatchObject({user_id:USER,account_email:'organizer@example.test'});
+    // Existing saved brand selections keep their exact legacy identity until the owner saves a context grant.
+    const legacy=await call({operation:'grant_status',grant_id:sharedGrant,expected_context:key});
+    expect(legacy).toMatchObject({user_id:USER,account_email:'organizer@example.test'});expect(legacy).not.toHaveProperty('context_key');
+    const anotherLegacy=await call({operation:'grant',calendar_id:'team@example.test'});
+    expect(await call({operation:'revoke_grant',grant_id:anotherLegacy.grant_id,expected_context:key})).toEqual({revoked:true});
+    expect(await call({operation:'grant_status',grant_id:own,expected_context:key})).toMatchObject({user_id:USER,account_email:'booking@example.test',context_key:key});
+    expect(await call({operation:'grant_status',grant_id:own})).toMatchObject({error:'context_mismatch'});
+    expect(await call({operation:'grant_status',grant_id:own,expected_context:otherKey})).toMatchObject({error:'context_mismatch'});
+    expect(await call({operation:'grant_status',grant_id:own,expected_context:key},'other')).toMatchObject({error:'reconnect_required'});
+    expect(await call({operation:'grant_status',grant_id:other,expected_context:otherKey})).toHaveProperty('grant_id');
+    expect(await call({operation:'status',context_key:key},'other')).toMatchObject({connected:false});
+  });
+  it('creates events using the scoped credential and rejects a different brand before provider access',async()=>{
+    await connect();
+    db.sql.prepare("UPDATE app_connectors SET capabilities_json=? WHERE app_id='hiring'").run('["calendar.read","calendar.write"]');
+    const start=await call({operation:'start',callback_path:'/callback',return_to:'/settings',context_key:key,email_hint:'booking@example.test'});
+    const state=new URL(start.authorization_url as string).searchParams.get('state')!;
+    await approve(state,['calendar.read','calendar.write']);
+    const eventId='f'.repeat(64);let event:Record<string,unknown>|null=null,writes=0;
+    fetcher.mockImplementation(async(raw:URL|string,init:RequestInit={})=>{
+      const u=new URL(raw);
+      if(u.hostname==='oauth2.googleapis.com') return Response.json({access_token:'booking-access',refresh_token:'booking-refresh',expires_in:3600,scope:[...GOOGLE_CALENDAR_SCOPES,'https://www.googleapis.com/auth/calendar.events'].join(' ')});
+      if(u.pathname.endsWith('/userinfo')) return Response.json({sub:'987654',email:'booking@example.test',email_verified:true});
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer booking-access');
+      if(u.pathname.includes('/calendarList/')) return Response.json({id:'team@example.test',summary:'Recruiting',accessRole:'owner'});
+      if(u.pathname.includes('/events')) {
+        if(!init.method||init.method==='GET') return event?Response.json(event):Response.json({},{status:404});
+        writes++;event={...JSON.parse(init.body as string),id:eventId,status:'confirmed',etag:'"context-1"',creator:{email:'booking@example.test'},organizer:{email:'team@example.test'}};
+        return Response.json(event);
+      }
+      throw Error('unexpected provider URL');
+    });
+    expect(await call({operation:'complete',state,code:'booking-code'})).toMatchObject({email:'booking@example.test'});
+    const g=await scopedGrant(), input={operation:'event_upsert',grant_id:g,event_id:eventId,operation_id:'booking-1',summary:'Interview',starts_at:now+86400000,ends_at:now+88200000,time_zone:'UTC',location:'Online',attendees:['candidate@example.test','interviewer@example.test'],send_updates:'all'};
+    const before=fetcher.mock.calls.length;
+    expect(await call({...input,expected_context:otherKey})).toMatchObject({error:'context_mismatch'});
+    expect(fetcher.mock.calls.length).toBe(before);expect(writes).toBe(0);
+    expect(await call({...input,expected_context:key})).toMatchObject({event_id:eventId,status:'confirmed'});
+    expect(writes).toBe(1);expect(event).toMatchObject({creator:{email:'booking@example.test'},visibility:'private',guestsCanSeeOtherGuests:false,guestsCanInviteOthers:false,guestsCanModify:false});
+    expect(await call({operation:'status'})).toMatchObject({email:'organizer@example.test'});
+  });
+  it('revokes only the matching context grant and clears rejected refresh credentials',async()=>{
+    await scopedConnect();const g=await scopedGrant();
+    expect(await call({operation:'revoke_grant',grant_id:g,expected_context:otherKey})).toMatchObject({error:'context_mismatch'});
+    expect(await call({operation:'grant_status',grant_id:g,expected_context:key})).toHaveProperty('grant_id');
+    const another=await scopedGrant();
+    expect(await call({operation:'revoke_grant',grant_id:another,expected_context:key})).toEqual({revoked:true});
+    expect(await call({operation:'grant_status',grant_id:another,expected_context:key})).toHaveProperty('error');
+    vi.setSystemTime(now+3_600_000);
+    fetcher.mockImplementation(async()=>Response.json({error:'invalid_grant'},{status:400}));
+    expect(await call({operation:'events',grant_id:g,expected_context:key})).toMatchObject({error:'google_auth'});
+    expect(db.sql.prepare('SELECT status,credential_ct FROM google_calendar_context_accounts').get()).toEqual({status:'disconnected',credential_ct:null});
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_grants').get()!.n).toBe(0);
+  });
+  it('requires personal consent, exact email confirmation and one-use context callbacks',async()=>{
+    const start=await call({operation:'start',callback_path:'/callback',return_to:'/settings',context_key:key,email_hint:'booking@example.test'});
+    const state=new URL(start.authorization_url as string).searchParams.get('state')!;
+    expect(await call({operation:'complete',state,code:'code'})).toMatchObject({error:'platform_consent_required'});
+    expect(fetcher).not.toHaveBeenCalled();await approve(state);
+    expect(await call({operation:'complete',state,code:'code'})).toMatchObject({error:'booking_account_mismatch'});
+    expect(await call({operation:'complete',state,code:'code'})).toMatchObject({error:'expired_or_used_callback'});
+    expect(await call({operation:'status',context_key:key})).toMatchObject({connected:false});
+  });
+  it('preserves context grants when shared Google is disconnected and preserves shared access on context disconnect',async()=>{
+    const shared=await grant();await scopedConnect();const g=await scopedGrant();
+    expect(await call({operation:'disconnect_account',expected_version:1})).toMatchObject({disconnected:true});
+    expect(await call({operation:'grant_status',grant_id:g,expected_context:key})).toHaveProperty('grant_id');
+    expect(await call({operation:'grant_status',grant_id:shared})).toHaveProperty('error');
+    expect(await call({operation:'disconnect_app',context_key:key,expected_version:1})).toMatchObject({disconnected:true});
+    expect(await call({operation:'grant_status',grant_id:g,expected_context:key})).toHaveProperty('error');
+  });
+  it('does not revoke Google while another context or shared credential uses that Google subject',async()=>{
+    const shared=await grant();await scopedConnect(key,'organizer@example.test','123456');const scoped=await scopedGrant();
+    expect(await call({operation:'disconnect_app',context_key:key,expected_version:1})).toMatchObject({disconnected:true,provider_revoked:false});
+    expect(requests.some(u=>u.pathname==='/revoke')).toBe(false);
+    expect(await call({operation:'grant_status',grant_id:scoped,expected_context:key})).toMatchObject({error:'reconnect_required'});
+    expect(await call({operation:'grant_status',grant_id:shared,expected_context:key})).toMatchObject({account_email:'organizer@example.test'});
+    expect(await call({operation:'status'})).toMatchObject({connected:true});
+  });
+  it.each(['contract','publisher','deletion'])('erases context credentials and grants after %s lifecycle change',async change=>{
+    await scopedConnect();const g=await scopedGrant();
+    if(change==='contract') db.sql.exec("UPDATE app_connectors SET contract_hash='next' WHERE app_id='hiring'");
+    else if(change==='publisher') db.sql.exec("UPDATE apps SET creator_id='gh:2' WHERE id='hiring'");
+    else await deleteAppAccount();
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_accounts').get()!.n).toBe(0);
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_grants').get()!.n).toBe(0);
+    expect(await call({operation:'grant_status',grant_id:g,expected_context:key})).toHaveProperty('error');
+  });
+  it('erases old context grants on reconsent without touching shared or other brand grants',async()=>{
+    const shared=await grant();await scopedConnect();const old=await scopedGrant();
+    await scopedConnect(otherKey,'another@example.test','777777');const other=await scopedGrant(otherKey);
+    await scopedConnect();
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_grants WHERE id=?').get(old)!.n).toBe(0);
+    expect(await call({operation:'grant_status',grant_id:old,expected_context:key})).toMatchObject({error:'reconnect_required'});
+    expect(await call({operation:'grant_status',grant_id:other,expected_context:otherKey})).toHaveProperty('grant_id');
+    expect(await call({operation:'grant_status',grant_id:shared,expected_context:key})).toHaveProperty('grant_id');
+  });
+  it('requires fresh consent after app-ID rename and keeps the shared identity intact',async()=>{
+    const shared=await grant();await scopedConnect();const scoped=await scopedGrant();
+    db.sql.exec("UPDATE google_calendar_context_accounts SET app_id='other' WHERE app_id='hiring'");
+    expect(db.sql.prepare('SELECT app_id,status,credential_ct,version FROM google_calendar_context_accounts').get()).toEqual({app_id:'other',status:'disconnected',credential_ct:null,version:2});
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_grants').get()!.n).toBe(0);
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM google_calendar_context_oauth_states').get()!.n).toBe(0);
+    expect(await call({operation:'grant_status',grant_id:scoped,expected_context:key})).toMatchObject({error:'reconnect_required'});
+    expect(await call({operation:'grant_status',grant_id:shared,expected_context:key})).toMatchObject({account_email:'organizer@example.test'});
+    expect(await call({operation:'status',context_key:key},'other')).toMatchObject({connected:false});
+  });
+  it('refreshes context credentials without overwriting the shared account',async()=>{
+    await connect();const before=db.sql.prepare('SELECT * FROM google_calendar_accounts').get();
+    await scopedConnect();const g=await scopedGrant();
+    vi.setSystemTime(now+3_600_000);
+    expect(await call({operation:'events',grant_id:g,expected_context:key})).toHaveProperty('items');
+    expect(db.sql.prepare('SELECT credential_revision FROM google_calendar_context_accounts').get()!.credential_revision).toBe(2);
+    expect(db.sql.prepare('SELECT * FROM google_calendar_accounts').get()).toEqual(before);
   });
 });

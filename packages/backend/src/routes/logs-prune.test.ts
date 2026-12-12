@@ -351,6 +351,8 @@ describe('POST /v1/internal/logs/prune — Google connector rows (#730)', () => 
     for (const [table, where, binds] of [
       ['google_calendar_grants', 'revoked_at IS NOT NULL', []],
       ['google_calendar_oauth_states', 'expires_at < ?', [NOW - 86_400_000]],
+      ['google_calendar_context_grants', 'revoked_at IS NOT NULL', []],
+      ['google_calendar_context_oauth_states', 'expires_at < ?', [NOW - 86_400_000]],
     ] as const) {
       const calls = db.prepare.mock.calls.map((c, i) => ({ sql: String(c[0]), i })).filter((c) => c.sql.startsWith(`DELETE FROM ${table} `));
       expect(calls.map((c) => c.sql)).toEqual([`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ?)`]);

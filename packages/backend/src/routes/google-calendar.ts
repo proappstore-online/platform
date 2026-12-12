@@ -1,3 +1,4 @@
+import { contextKey, disconnectContext, googleContext, oauthTable } from '../lib/google-calendar-context.js';
 import { Hono, type Context } from 'hono';
 import { html } from 'hono/html';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
@@ -41,7 +42,7 @@ async function safeError(c: Ctx, error: unknown, step: ConsentStep) {
     try {
       // Even an expired request can offer its original, platform-validated app
       // link. This is navigation only: it never restores a consent or grant.
-      const previous = await c.env.DB.prepare('SELECT app_id,return_to FROM google_calendar_oauth_states WHERE state_hash = ?').bind(await hashState(state)).first<{ app_id: string; return_to: string }>();
+      const previous = await c.env.DB.prepare('SELECT app_id,return_to FROM google_calendar_oauth_states WHERE state_hash = ? UNION ALL SELECT app_id,return_to FROM google_calendar_context_oauth_states WHERE state_hash = ?').bind(await hashState(state),await hashState(state)).first<{ app_id: string; return_to: string }>();
       if (previous) {
         const url = new URL(previous.return_to);
         if (url.origin === `https://${previous.app_id}.proappstore.online` && !url.username && !url.password && !url.pathname.startsWith('/.pas/')) returnTo = url.href;
@@ -83,7 +84,7 @@ async function bindBrowser(c: Ctx, state: string, identity: ConsentIdentity) {
   const age = Math.floor(Date.now() / 1000) - (authTime ?? 0);
   if (age < -30 || age > stepUpMaxAgeSeconds(c.env) || !['google', 'github', 'password', 'passkey'].includes(authMethod ?? '')) throw new GoogleCalendarError('recent_sign_in_required', 403);
   const cookie = randomState();
-  const changed = await c.env.DB.prepare('UPDATE google_calendar_oauth_states SET browser_hash = ?, browser_verified_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND consented_at IS NULL AND expires_at > ?')
+  const changed = await c.env.DB.prepare(`UPDATE ${oauthTable(pending)} SET browser_hash = ?, browser_verified_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND consented_at IS NULL AND expires_at > ?`)
     .bind(await hashState(cookie), Date.now(), await hashState(state), Date.now()).run();
   if (!changed.meta.changes) throw new GoogleCalendarError('expired_or_used_callback', 409);
   setCookie(c, cookieName(pending), cookie, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: 600 });
@@ -104,7 +105,7 @@ googleCalendarRoutes.get('/connectors/google-calendar/consent', async c => {
       return googleSignInPage(c, { pending, name, signIn: { google: signIn('google'), github: signIn('github') }, sessionUrl: `${PREFIX}/session?state=${state}` });
     }
     const csrf = await hashState(`${getCookie(c, cookieName(pending))}:${state}:approve`);
-    return googleAccessPage(c, { pending, name, action: consentUrl(state), csrf, shared: await account(c.env, pending.user_id) });
+    return googleAccessPage(c, { pending, name, action: consentUrl(state), csrf, shared: await account(c.env, pending.user_id,googleContext(pending.app_id,pending.context_key)) });
   } catch (error) { return safeError(c, error, 'consent'); }
 });
 
@@ -136,13 +137,14 @@ googleCalendarRoutes.post('/connectors/google-calendar/consent', async c => {
     const body = await c.req.formData();
     if (body.get('csrf') !== await hashState(`${getCookie(c, cookieName(pending))}:${state}:approve`)) throw new GoogleCalendarError('invalid_csrf', 403);
     if (body.get('decision') === 'disconnect_all') {
+      if(pending.context_key) throw new GoogleCalendarError('context_disconnect_only',403);
       if (body.get('confirm_global') !== 'yes') throw new GoogleCalendarError('confirmation_required', 403);
       const { provider_revoked } = await disconnectGoogleAccount(c.env, pending.user_id, Number(body.get('expected_version')));
       deleteCookie(c, cookieName(pending), { path: '/', secure: true });
-      return page(c, html`<h1>Google disconnected</h1><p>Google access has stopped for all of your Pro apps. Records already saved by apps have not been deleted.</p>${provider_revoked ? '' : html`<p>Google did not confirm that it removed ProAppStore from your Google Account. You can check and remove it in <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">your Google Account connections</a>. Removing it there ends access for every ProAppStore account connected to that Google account.</p>`}<a class="button" href="${pending.return_to}">Return to your app</a><p>Start a new connection there to choose a different Google account.</p>`);
+      return page(c, html`<h1>Google disconnected</h1><p>Google access has stopped for all apps using this shared account. Separate booking accounts remain connected. Records already saved by apps have not been deleted.</p>${provider_revoked ? '' : html`<p>Google did not confirm that it removed ProAppStore from your Google Account. You can check and remove it in <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">your Google Account connections</a>. Removing it there ends access for every ProAppStore account connected to that Google account.</p>`}<a class="button" href="${pending.return_to}">Return to your app</a><p>Start a new connection there to choose a different Google account.</p>`);
     }
     if (body.get('decision') === 'deny') {
-      await c.env.DB.prepare('DELETE FROM google_calendar_oauth_states WHERE state_hash = ?').bind(await hashState(state)).run();
+      await c.env.DB.prepare(`DELETE FROM ${oauthTable(pending)} WHERE state_hash = ?`).bind(await hashState(state)).run();
       deleteCookie(c, cookieName(pending), { path: '/', secure: true });
       const destination = new URL(pending.callback_url); destination.searchParams.set('error', 'google_cancelled');
       destination.searchParams.set('state', state);
@@ -152,8 +154,8 @@ googleCalendarRoutes.post('/connectors/google-calendar/consent', async c => {
     const requested = googleCapabilities(JSON.parse(pending.capabilities_json)), selected = googleCapabilities(body.getAll('capability'));
     if (!selected.every(capability => requested.includes(capability))) throw new GoogleCalendarError('capability_not_requested', 403);
     const accepted = Date.now();
-    const saved = await c.env.DB.prepare(`UPDATE google_calendar_oauth_states SET capabilities_json = ?, consented_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND consented_at IS NULL AND browser_hash = ? AND expires_at > ?
-      AND EXISTS (SELECT 1 FROM app_connectors k WHERE k.app_id = google_calendar_oauth_states.app_id AND k.kind = 'google_calendar' AND k.contract_hash = google_calendar_oauth_states.contract_hash)`)
+    const saved = await c.env.DB.prepare(`UPDATE ${oauthTable(pending)} SET capabilities_json = ?, consented_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND consented_at IS NULL AND browser_hash = ? AND expires_at > ?
+      AND EXISTS (SELECT 1 FROM app_connectors k WHERE k.app_id = ${oauthTable(pending)}.app_id AND k.kind = 'google_calendar' AND k.contract_hash = ${oauthTable(pending)}.contract_hash)`)
       .bind(JSON.stringify(selected), accepted, await hashState(state), pending.browser_hash, accepted).run();
     if (!saved.meta.changes) throw new GoogleCalendarError('expired_or_used_callback', 409);
     return c.redirect(await googleAuthorizationUrl(c.env, state, { ...pending, capabilities_json: JSON.stringify(selected), consented_at: accepted }), 302);
@@ -203,7 +205,7 @@ const requestBody = async (c: Ctx) => await c.req.json<Record<string, unknown>>(
 googleCalendarRoutes.get('/connectors/google-calendar/connections', c => managed(c, async () => {
   const user = await connectionOwner(c);
   const connections = await listGoogleConnections(c.env, user.id);
-  return { ...connections, warning: connections.account && 'Disconnecting the Google account ends Google access for every app listed here. Records an app already saved are not deleted.' };
+  return { ...connections, warning: connections.account && 'Disconnecting the shared Google account ends access for the apps listed under it. Separate booking accounts remain connected. Records an app already saved are not deleted.' };
 }));
 googleCalendarRoutes.post('/connectors/google-calendar/connections/apps/:appId/revoke', c => managed(c, async () => {
   const user = await connectionOwner(c);
@@ -213,4 +215,10 @@ googleCalendarRoutes.post('/connectors/google-calendar/connections/disconnect', 
   const user = await connectionOwner(c, true);
   const body = await requestBody(c);
   return disconnectGoogleAccount(c.env, user.id, body.expected_version, { acknowledgedApps: body.acknowledged_apps });
+}));
+
+googleCalendarRoutes.post('/connectors/google-calendar/connections/apps/:appId/contexts/revoke', c => managed(c, async () => {
+  const user=await connectionOwner(c),body=await requestBody(c),key=contextKey(body.context_key);
+  if(!key) throw new GoogleCalendarError('invalid_context');
+  return disconnectContext(c.env,c.req.param('appId'),user.id,key,body.expected_authorization_version);
 }));

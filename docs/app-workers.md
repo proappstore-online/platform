@@ -305,6 +305,42 @@ can read existing app grants but cannot connect accounts or create grants.
 | `disconnect_app` | User required; `expected_version` is the app's `authorization_version`. Removes only this app's authorization, grants and pending consent. |
 | `disconnect_account` | Authorized user required; `expected_version`. Erases the platform account credential and invalidates all its app grants. If any other app is authorized, `acknowledged_apps` must equal `status.authorized_apps`, sent after showing the user that every app loses Google; otherwise `cross_app_acknowledgement_required` (409). An app connected after the warning makes it fail closed with `connection_changed`. Returns `disconnected` and `provider_revoked` (see below). |
 
+### Separate Google accounts for app contexts (#733)
+
+Omit `context_key` to retain the shared-account behavior above. To connect a
+separate booking identity, derive an opaque key from the authorized app domain
+scope (for example `brand:` plus SHA-256 of the canonical organization/brand tuple).
+Keys are 1–200 ASCII letters, digits, colon, underscore or hyphen. A context is
+bound to the app and initiating PAS user; it does not grant brand permissions.
+The app must check those permissions before every request.
+
+Pass `context_key` to `status`, `start`, `calendars`, `grant` and `disconnect_app`.
+Context `start` also requires `email_hint`: the Google account the owner intends
+to use. The platform personally authenticates the PAS actor, displays the separate
+account choice and app disclosures, and verifies the Google email after OAuth.
+Selecting another Google account fails without replacing existing connections.
+The account chosen for Google access does not change the person's PAS sign-in.
+`complete` resolves the context from one-use state; callers cannot substitute it.
+
+Context grants return `context_key`. Every context grant read or event write must
+supply `expected_context`, derived independently from the app's authorized scope;
+a missing or different value fails `context_mismatch`. The platform selects the
+credential from the grant, never from a caller-selected Google identity. Legacy grants have no context binding and remain compatible even when an app
+sends `expected_context`: the platform uses that exact saved legacy grant and its
+existing Google identity, never a different account or a replacement grant. Such
+receipts do not return `context_key`. Apps must keep that identity visible and
+change the saved grant only after explicit owner selection. A stale context grant
+never falls back to a shared credential; its opaque ID has no legacy grant row. Do not replace an app's saved brand grant until
+the owner explicitly saves the selected calendar after consent.
+
+Reconnection affects only that context's account epoch and grants. A context
+`disconnect_app` uses its `authorization_version` as `expected_version`, erases
+its encrypted credentials and invalidates only that context's grants and pending
+flows. Context requests cannot call `disconnect_account`. Shared account changes
+leave context connections intact. Connector removal, disclosure changes, publisher
+transfer, app-ID rename and per-app user deletion remove context access too. Context token
+refresh uses separate credential revisions and cannot update a shared account.
+
 ### Connection management by the person (#537)
 
 An app's own button is not the only control. The signed-in person manages their
@@ -314,8 +350,9 @@ machine or unproven credential gets `personal_sign_in_required`.
 
 | Route | Effect |
 | --- | --- |
-| `GET /connections` | The shared account (`email`, `version`) and each app that can use it: `app_id`, `name`, `capabilities`, `authorization_version`, `consent_version`, `consented_at` and `legacy` (access that predates platform consent, shown without a consent receipt). Includes the cross-app `warning`. |
+| `GET /connections` | Also returns separate `contexts` (`app_id`, `context_key`, `email`, capabilities and consent/version fields). The shared account (`email`, `version`) and each app that can use it: `app_id`, `name`, `capabilities`, `authorization_version`, `consent_version`, `consented_at` and `legacy` (access that predates platform consent, shown without a consent receipt). Includes the cross-app `warning`. |
 | `POST /connections/apps/:appId/revoke` | `{ expected_authorization_version }`. Revokes that one app's authorization, grants and pending consent. Other apps and the shared account are untouched, and the app can ask to connect again. |
+| `POST /connections/apps/:appId/contexts/revoke` | `{ context_key, expected_authorization_version }`. Ends just that context; other brands, apps and the shared account retain access. |
 | `POST /connections/disconnect` | `{ expected_version, acknowledged_apps }`. Disconnects the shared Google account for **every** app. Needs a recent sign-in, and `acknowledged_apps` must equal the number of app authorizations that will end (checked again inside the update, so an app connected after the warning fails closed). Returns `disconnected` and `provider_revoked`. |
 
 Neither route deletes records an app already saved. The person uses these routes
@@ -327,7 +364,7 @@ and the consent page) erases the platform credential first, then asks Google to
 revoke the grant (#727). The local disconnect stands whatever Google answers.
 `provider_revoked` is `true` when Google confirmed the revocation or no longer
 recognised the token. It is `false` when Google failed or timed out, the stored
-credential could not be read, or another PAS account is connected to the same
+credential could not be read, or another shared/context credential is connected to the same
 Google identity. Google's revocation covers the person's whole grant to PAS, so
 in that last case PAS does not call Google, to keep the other account working.
 When it is `false`, point the person to https://myaccount.google.com/connections.
@@ -340,9 +377,12 @@ never calls Google, because other apps may use the shared grant.
 
 | Data | Deleted when |
 | --- | --- |
-| Google account ID, email, encrypted tokens, granted scopes | The person disconnects the shared account. PAS erases them first, then asks Google to revoke the grant, so they are gone even when `provider_revoked` is `false`. Removing the last app does **not** delete them: the account stays connected, with no app able to use it, until the person disconnects it, for example in the dashboard under **Connected accounts**. Removing PAS in the Google Account stops access but does not delete them either. After a disconnect, a row with the PAS user ID, status, version numbers and update time remains, with no Google data. |
-| App authorization and consent receipt; calendar grants (calendar ID and name) | The app is removed, the person deletes their account in that app, the app's declaration or publisher changes, the app is deleted, or the shared account is disconnected. Reconnecting an app replaces its receipt and deletes its old grants. A single grant ended with `revoke_grant` stops working at once and is deleted by the next daily cleanup. |
-| Connection request, used or not (PAS user ID, app ID, return path, requested capabilities, disclosure text) | The person declines it, any event in the row above except a reconnection or `revoke_grant`, or the daily cleanup once it has been expired for one day. |
+| Shared Google account ID, email, encrypted tokens, granted scopes | The person disconnects the shared account. PAS erases them first, then asks Google to revoke the grant, so they are gone even when `provider_revoked` is `false`. Removing the last app does **not** delete them: the account stays connected, with no app able to use it, until the person disconnects it, for example in the dashboard under **Connected accounts**. Removing PAS in the Google Account stops access but does not delete them either. After a disconnect, a row with the PAS user ID, status, version numbers and update time remains, with no Google data. |
+| Shared-account app authorization and consent receipt; calendar grants (calendar ID and name) | The app is removed, the person deletes their account in that app, the app's declaration or publisher changes, the app is deleted, or the shared account is disconnected. Reconnecting an app replaces its receipt and deletes its old grants. A single grant ended with `revoke_grant` stops working at once and is deleted by the next daily cleanup. |
+| Shared-account connection request, used or not (PAS user ID, app ID, return path, requested capabilities, disclosure text) | The person declines it, any event in the row above except a reconnection or `revoke_grant`, or the daily cleanup once it has been expired for one day. |
+| Separate booking account ID, email, encrypted tokens and consent receipt | That context is disconnected, the app's declaration or publisher changes, the app is removed/deleted, or the person deletes their app account. An app-ID rename clears the credential and requires fresh consent. A shared-account disconnect leaves these separate connections intact. Context disconnect retains only the PAS/app/context identifiers and version/consent metadata, without Google identity, tokens or granted scopes. |
+| Context calendar grants (calendar ID and name) | Context reconsent deletes its old grants; context disconnect or the lifecycle events above delete its grants. `revoke_grant` stops one at once; the next daily cleanup deletes revoked context grants. Active grants are kept regardless of age. |
+| Context connection request, used or not (including the requested booking email) | The person declines it, its context is disconnected, the app's declaration/publisher/ID changes, or the person/app account is removed; otherwise daily cleanup deletes it once expired for one day. A pending or recently expired request remains available for recovery. |
 | Connector log lines | Not deleted by the connector; they expire with the platform's logs. They hold a step and an error code, with no user, token or calendar data. |
 
 Calendar events and Meet records pass through to the app and are not stored by

@@ -62,7 +62,7 @@ deleteAppAccountRoutes.delete('/apps/:appId/users/:userId/account', wrap(async (
   const scoped = (table: string) => db.prepare(`DELETE FROM ${table} WHERE app_id = ? AND user_id = ?`).bind(appId, userId);
   await db.batch([
     ...['kv', 'app_roles', 'app_group_admin_grants', 'push_subscriptions', 'user_app_tokens', 'app_user_secrets'].map(scoped),
-    ...['google_calendar_app_authorizations', 'google_calendar_oauth_states', 'google_calendar_grants'].map(scoped),
+    ...['google_calendar_app_authorizations', 'google_calendar_oauth_states', 'google_calendar_grants', 'google_calendar_context_accounts', 'google_calendar_context_oauth_states', 'google_calendar_context_grants'].map(scoped),
     db.prepare(
       `INSERT INTO per_app_deleted_users (app_id, user_id, deleted_by, deleted_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(app_id, user_id) DO UPDATE SET deleted_by = excluded.deleted_by, deleted_at = excluded.deleted_at`,

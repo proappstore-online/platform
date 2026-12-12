@@ -56,6 +56,12 @@ export function emailEventOf(event: AppWorkerEvent): EmailInboundEvent | EmailDe
 
 export type GoogleCalendarRequest = {
   operation: 'status' | 'start' | 'complete' | 'calendars' | 'grant' | 'disconnect_account' | 'disconnect_app' | 'revoke_grant' | 'grant_status' | 'events' | 'instances' | 'event' | 'conferences' | 'participants' | 'sessions' | 'event_upsert' | 'event_cancel' | 'event_status';
+  /** Optional app-owned context, derived from an authorized brand/workspace. Omit for the legacy shared account. */
+  context_key?: string;
+  /** Required for context start; the personally approved Google identity must match this email. */
+  email_hint?: string;
+  /** Required on context grant reads/writes; derive from the authorized domain scope, never from a copied grant. */
+  expected_context?: string;
   /** Subset of the app's declared capabilities; start opens PAS-owned consent first. */
   capabilities?: ('calendar.read' | 'meet.read' | 'calendar.write')[];
   callback_path?: string;

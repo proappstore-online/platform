@@ -120,8 +120,8 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) for (c
       await page.getByLabel('Password', { exact: true }).fill('fixture-password');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await page.getByText('Use a different Google account', { exact: true }).click();
-      await page.getByRole('checkbox', { name: 'Disconnect Google for all of my apps' }).check();
-      await page.getByRole('button', { name: 'Disconnect all apps', exact: true }).click();
+      await page.getByRole('checkbox', { name: 'Disconnect the shared Google account for apps using it' }).check();
+      await page.getByRole('button', { name: 'Disconnect shared Google account', exact: true }).click();
       await browserExpect(page.getByRole('heading', { name: 'Google disconnected' })).toBeVisible();
       await browserExpect(page.getByRole('link', { name: 'your Google Account connections' })).toHaveAttribute('href', 'https://myaccount.google.com/connections');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

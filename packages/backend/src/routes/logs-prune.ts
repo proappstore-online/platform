@@ -149,6 +149,19 @@ const RETENTION_PRUNES = [
     where: 'expires_at < ?',
     binds: (nowMs: number) => [cutoffMs(nowMs, GOOGLE_OAUTH_STATE_RETENTION_DAYS)],
   },
+  {
+    key: 'google_calendar_context_grants',
+    table: 'google_calendar_context_grants',
+    where: 'revoked_at IS NOT NULL',
+    binds: () => [],
+  },
+  {
+    // Includes the requested booking email; do not retain expired hints indefinitely.
+    key: 'google_calendar_context_oauth_states',
+    table: 'google_calendar_context_oauth_states',
+    where: 'expires_at < ?',
+    binds: (nowMs: number) => [cutoffMs(nowMs, GOOGLE_OAUTH_STATE_RETENTION_DAYS)],
+  },
 ] as const;
 
 export function cutoffMs(nowMs: number, days: number): number {

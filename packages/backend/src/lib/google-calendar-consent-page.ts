@@ -108,13 +108,13 @@ export function googleAccessPage(c: Ctx, { pending, name, action, csrf, shared }
 }) {
   const disclosure = googleDisclosure(JSON.parse(pending.disclosure_json!));
   const capabilities = googleCapabilities(JSON.parse(pending.capabilities_json));
-  const changeAccount = shared?.status === 'connected' ? html`<details><summary>Use a different Google account</summary><p>Google is currently connected as ${shared.email}. Changing this shared account first disconnects Google from every Pro app.</p>
-      <form data-consent method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="decision" value="disconnect_all"><input type="hidden" name="expected_version" value="${shared.version}"><label><input type="checkbox" name="confirm_global" value="yes" required>Disconnect Google for all of my apps</label>
-      <button class="secondary">Disconnect all apps</button></form>
+  const changeAccount = !pending.context_key && shared?.status === 'connected' ? html`<details><summary>Use a different Google account</summary><p>Google is currently connected as ${shared.email}. Changing this shared account first disconnects Google from every app using it. Separate booking accounts stay connected.</p>
+      <form data-consent method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="decision" value="disconnect_all"><input type="hidden" name="expected_version" value="${shared.version}"><label><input type="checkbox" name="confirm_global" value="yes" required>Disconnect the shared Google account for apps using it</label>
+      <button class="secondary">Disconnect shared Google account</button></form>
       </details>` : '';
   return googleConsentPage(c, html`<h1>Connect Google to ${name}</h1>
       <p class="muted">${new URL(pending.callback_url).origin}</p>
-      <p>${disclosure.purpose}</p>
+      <p>${disclosure.purpose}</p>${pending.context_key ? html`<p><strong>Separate booking account</strong></p><p>Choose ${pending.email_hint} for bookings. Your other Google connections stay connected. Your ProAppStore sign-in stays the same.</p>` : ''}
       <form data-consent method="post" action="${action}"><input type="hidden" name="csrf" value="${csrf}"><div class="card">
       <h2>Choose access</h2><label><input type="checkbox" name="capability" value="calendar.read" checked required>Read calendars and events</label>
       <p class="muted">List calendars so you can select one, then read its meeting titles, times and links. ${capabilities.includes('calendar.write') ? 'Editing needs the separate choice below.' : 'No editing.'}</p>${capabilities.includes('meet.read') ? html`<label><input type="checkbox" name="capability" value="meet.read" checked>Read related Google Meet records</label>

@@ -1,3 +1,4 @@
+import { googleContext } from './google-calendar-context.js';
 import type { Env } from '../types.js';
 import { accountToken } from './google-calendar-credentials.js';
 import { activeGrant, type Grant } from './google-calendar-data.js';
@@ -53,17 +54,17 @@ async function unchangedSinceExpected(event: Record<string, any>, input: Record<
 /** Only app-owned events on a current explicitly writable calendar grant can be changed. */
 export async function writeCalendarEvent(env: Env, appId: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const id = textInput(input.event_id, /^[a-f0-9]{32,128}$/, 'invalid_event_id');
-  const grant = await activeGrant(env, appId, input.grant_id, 'calendar.write');
-  const token = await accountToken(env, grant.user_id, grant.account_version);
+  const grant = await activeGrant(env, appId, input.grant_id, 'calendar.write', input.expected_context);
+  const token = await accountToken(env, grant.user_id, grant.account_version, 0, googleContext(appId,grant.context_key));
   const marker = await own(grant, id);
   const prefix = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(grant.calendar_id)}/events`;
   const read = async () => {
-    await activeGrant(env, appId, grant.id, 'calendar.write');
+    await activeGrant(env, appId, grant.id, 'calendar.write', input.expected_context);
     try { return await googleJson(`${prefix}/${id}?fields=${encodeURIComponent(FIELDS)}`, { headers: { Authorization: `Bearer ${token}` } }); }
     catch (error) { if (error instanceof GoogleCalendarError && ['google_not_found', 'google_gone'].includes(error.code)) return null; throw error; }
   };
   const checkOwn = (event: Record<string, any>) => { if (event.extendedProperties?.private?.pas_owner !== marker) fail('event_not_owned', 403); };
-  const finish = async (event: Record<string, any>) => { await activeGrant(env, appId, grant.id, 'calendar.write'); return result(event); };
+  const finish = async (event: Record<string, any>) => { await activeGrant(env, appId, grant.id, 'calendar.write', input.expected_context); return result(event); };
   let current = await read();
   if (current?.status === 'cancelled') {
     // Google may retain only id/status on a cancellation tombstone. It is safe
@@ -92,7 +93,7 @@ export async function writeCalendarEvent(env: Env, appId: string, input: Record<
   // A permission loss on a shared calendar must be noticed before submitting any write.
   const calendar = await googleJson(`https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(grant.calendar_id)}?fields=id,accessRole`, { headers: { Authorization: `Bearer ${token}` } });
   if (calendar.id !== grant.calendar_id || !['writer', 'owner'].includes(calendar.accessRole)) fail('calendar_not_writable', 403);
-  await activeGrant(env, appId, grant.id, 'calendar.write');
+  await activeGrant(env, appId, grant.id, 'calendar.write', input.expected_context);
   const properties = { ...(current?.extendedProperties?.private ?? {}), pas_owner: marker, pas_operation: operationId, pas_payload: fingerprint };
   const body = d ? {
     ...(!current ? { id } : {}), summary: d.summary, start: { dateTime: new Date(d.starts).toISOString(), timeZone: d.zone }, end: { dateTime: new Date(d.ends).toISOString(), timeZone: d.zone }, location: d.location,

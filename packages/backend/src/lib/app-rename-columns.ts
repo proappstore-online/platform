@@ -130,6 +130,10 @@ export const APP_ID_COLUMNS: readonly AppIdColumn[] = [
   { table: 'email_usage', column: 'app_id', kind: 'id' },
   { table: 'engagements', column: 'project_slug', kind: 'id' },
   { table: 'google_calendar_app_authorizations', column: 'app_id', kind: 'id' },
+  // Context ciphertext binds the original app ID; a migration trigger clears it on rename.
+  { table: 'google_calendar_context_accounts', column: 'app_id', kind: 'id' },
+  { table: 'google_calendar_context_grants', column: 'app_id', kind: 'id' },
+  { table: 'google_calendar_context_oauth_states', column: 'app_id', kind: 'id' },
   { table: 'google_calendar_grants', column: 'app_id', kind: 'id' },
   { table: 'google_calendar_oauth_states', column: 'app_id', kind: 'id' },
   { table: 'invites', column: 'app_id', kind: 'id' },

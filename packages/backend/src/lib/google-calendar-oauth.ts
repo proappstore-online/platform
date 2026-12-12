@@ -1,10 +1,11 @@
+import { googleContext, oauthTable, persistContextConsent } from './google-calendar-context.js';
 import type { Env } from '../types.js';
 import { account, sealCredential } from './google-calendar-credentials.js';
 import { callbackUrl, GoogleCalendarError, googleJson, hashState, pkceVerifier, randomState, requireGoogleConfiguration, textInput } from './google-calendar-common.js';
 import { GOOGLE_CONSENT_VERSION, googleCapabilities, googleDisclosure, googlePolicy, googleScopes } from './google-calendar-policy.js';
 
 export interface OAuthState {
-  state_hash: string;
+  context_key?: string; email_hint?: string; state_hash: string;
   app_id: string; user_id: string; account_version: number; account_status: 'connected' | 'disconnected'; authorization_version: number;
   callback_url: string; return_to: string; expires_at: number; consumed_at: number | null;
   capabilities_json: string; contract_hash: string; disclosure_json: string | null; browser_hash: string | null; browser_verified_at: number | null; consented_at: number | null;
@@ -15,7 +16,7 @@ function appUrl(appId: string, path: unknown): string {
   if (url.origin !== base || url.pathname.startsWith('/.pas/')) throw new GoogleCalendarError('invalid_return_to');
   return url.href;
 }
-export async function beginGoogleOAuth(env: Env, appId: string, userId: string, callback: unknown, returnTo: unknown, requested?: unknown) {
+export async function beginGoogleOAuth(env: Env, appId: string, userId: string, callback: unknown, returnTo: unknown, requested?: unknown, contextKey?: string, emailHint?: unknown) {
   requireGoogleConfiguration(env);
   if (await env.DB.prepare('SELECT 1 FROM per_app_deleted_users WHERE app_id = ? AND user_id = ?').bind(appId, userId).first()) throw new GoogleCalendarError('app_account_deleted', 403);
   const policy = await googlePolicy(env, appId);
@@ -25,23 +26,27 @@ export async function beginGoogleOAuth(env: Env, appId: string, userId: string, 
   googleDisclosure(policy.disclosure_json ? JSON.parse(policy.disclosure_json) : null);
   const callback_url = appUrl(appId, callback), return_to = appUrl(appId, returnTo);
   const now = Date.now(), state = randomState();
-  await env.DB.prepare('INSERT OR IGNORE INTO google_calendar_accounts (user_id, updated_at) VALUES (?, ?)').bind(userId, now).run();
-  const row = (await account(env, userId))!;
-  const auth = await env.DB.prepare('SELECT authorization_version FROM google_calendar_app_authorizations WHERE app_id = ? AND user_id = ?').bind(appId, userId).first<{ authorization_version: number }>();
-  await env.DB.prepare('DELETE FROM google_calendar_oauth_states WHERE state_hash IN (SELECT state_hash FROM google_calendar_oauth_states WHERE expires_at < ? LIMIT 100)').bind(now - 86_400_000).run();
-  const pending = await env.DB.prepare(`INSERT INTO google_calendar_oauth_states
-    (state_hash, app_id, user_id, account_version, authorization_version, callback_url, return_to, expires_at, capabilities_json, contract_hash, disclosure_json, account_status)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+  if(!contextKey) await env.DB.prepare('INSERT OR IGNORE INTO google_calendar_accounts (user_id, updated_at) VALUES (?, ?)').bind(userId, now).run();
+  if(contextKey) await env.DB.prepare('INSERT OR IGNORE INTO google_calendar_context_accounts (app_id,user_id,context_key,updated_at) VALUES (?,?,?,?)').bind(appId,userId,contextKey,now).run();
+  const row = (await account(env, userId, googleContext(appId,contextKey)))!;
+  const email = contextKey ? textInput(emailHint, /^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/).toLowerCase() : null;
+  const auth = contextKey ? await env.DB.prepare('SELECT authorization_version FROM google_calendar_context_accounts WHERE app_id=? AND user_id=? AND context_key=?').bind(appId,userId,contextKey).first<{authorization_version:number}>() : await env.DB.prepare('SELECT authorization_version FROM google_calendar_app_authorizations WHERE app_id = ? AND user_id = ?').bind(appId, userId).first<{ authorization_version: number }>();
+  const table=contextKey?'google_calendar_context_oauth_states':'google_calendar_oauth_states';
+  await env.DB.prepare(`DELETE FROM ${table} WHERE state_hash IN (SELECT state_hash FROM ${table} WHERE expires_at < ? LIMIT 100)`).bind(now - 86_400_000).run();
+  const pending = await env.DB.prepare(`INSERT INTO ${table}
+    (state_hash, app_id, user_id, account_version, authorization_version, callback_url, return_to, expires_at, capabilities_json, contract_hash, disclosure_json, account_status${contextKey?', context_key, email_hint':''})
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${contextKey?', ?, ?':''}
     WHERE EXISTS (SELECT 1 FROM app_connectors k JOIN apps a ON a.id = k.app_id
       WHERE k.app_id = ? AND k.kind = 'google_calendar' AND k.contract_hash = ? AND a.creator_id = ?)
     AND NOT EXISTS (SELECT 1 FROM per_app_deleted_users WHERE app_id = ? AND user_id = ?)`)
-    .bind(await hashState(state), appId, userId, row.version, auth?.authorization_version ?? 0, callback_url, return_to, now + 600_000, JSON.stringify(capabilities), policy.contract_hash, policy.disclosure_json, row.status, appId, policy.contract_hash, policy.creator_id, appId, userId).run();
+    .bind(await hashState(state), appId, userId, row.version, auth?.authorization_version ?? 0, callback_url, return_to, now + 600_000, JSON.stringify(capabilities), policy.contract_hash, policy.disclosure_json, row.status, ...(contextKey?[contextKey,email]:[]), appId, policy.contract_hash, policy.creator_id, appId, userId).run();
   if (!pending.meta.changes) throw new GoogleCalendarError('connection_changed', 409);
   return { authorization_url: `${(env.APP_BASE || 'https://api.proappstore.online').replace(/\/$/, '')}/v1/connectors/google-calendar/consent?state=${state}` };
 }
 export async function oauthState(env: Env, state: unknown): Promise<OAuthState> {
   const value = textInput(state, /^[A-Za-z0-9_-]{43}$/);
-  const row = await env.DB.prepare('SELECT * FROM google_calendar_oauth_states WHERE state_hash = ?').bind(await hashState(value)).first<OAuthState>();
+  const hash=await hashState(value);
+  const row = await env.DB.prepare('SELECT * FROM google_calendar_oauth_states WHERE state_hash = ?').bind(hash).first<OAuthState>() ?? await env.DB.prepare('SELECT * FROM google_calendar_context_oauth_states WHERE state_hash = ?').bind(hash).first<OAuthState>();
   if (!row || row.consumed_at !== null || row.expires_at <= Date.now()) throw new GoogleCalendarError('expired_or_used_callback', 409);
   const policy = await googlePolicy(env, row.app_id);
   if (policy.contract_hash !== row.contract_hash) throw new GoogleCalendarError('connector_contract_changed', 409);
@@ -52,6 +57,7 @@ export async function googleAuthorizationUrl(env: Env, state: string, pending: O
   url.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, redirect_uri: callbackUrl(env), response_type: 'code', scope: googleScopes(googleCapabilities(JSON.parse(pending.capabilities_json))).join(' '),
     include_granted_scopes: 'true', access_type: 'offline', prompt: 'consent', state,
     code_challenge_method: 'S256', code_challenge: await hashState(await pkceVerifier(env, state)) }).toString();
+  if(pending.context_key) { url.searchParams.set('login_hint',pending.email_hint!); url.searchParams.set('prompt','select_account consent'); }
   return url.href;
 }
 
@@ -63,7 +69,7 @@ export async function completeGoogleOAuth(env: Env, appId: string, userId: strin
   if (row.app_id !== appId || row.user_id !== userId) throw new GoogleCalendarError('forbidden', 403);
   if (row.consented_at === null || !row.browser_hash || row.browser_verified_at === null) throw new GoogleCalendarError('platform_consent_required', 403);
   const stateHash = await hashState(state as string);
-  const claimed = await env.DB.prepare('UPDATE google_calendar_oauth_states SET consumed_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND expires_at > ?').bind(Date.now(), stateHash, Date.now()).run();
+  const claimed = await env.DB.prepare(`UPDATE ${oauthTable(row)} SET consumed_at = ? WHERE state_hash = ? AND consumed_at IS NULL AND expires_at > ?`).bind(Date.now(), stateHash, Date.now()).run();
   if (!claimed.meta.changes) throw new GoogleCalendarError('expired_or_used_callback', 409);
   const token = await googleJson('https://oauth2.googleapis.com/token', {
     method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, redirect_uri: callbackUrl(env), code: authCode, grant_type: 'authorization_code', code_verifier: await pkceVerifier(env, state as string) }),
@@ -74,14 +80,14 @@ export async function completeGoogleOAuth(env: Env, appId: string, userId: strin
   if (typeof token.refresh_token !== 'string' || !token.refresh_token || typeof token.access_token !== 'string' || !token.access_token) throw new GoogleCalendarError('reconnect_required', 409);
   const profile = await googleJson('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${token.access_token}` } });
   if (typeof profile.sub !== 'string' || !/^\d+$/.test(profile.sub) || profile.email_verified !== true || typeof profile.email !== 'string') throw new GoogleCalendarError('google_identity_unverified');
-  await persistConsent(env, row, stateHash, {
+  await (row.context_key ? persistContextConsent : persistConsent)(env, row, stateHash, {
     subject: profile.sub, email: profile.email, accessToken: token.access_token, refreshToken: token.refresh_token,
     expiresAt: Date.now() + Math.min(Number(token.expires_in) || 0, 3600) * 1000, scopes,
   });
   return { return_to: new URL(row.return_to).pathname + new URL(row.return_to).search, email: profile.email };
 }
 
-interface ConsentCredential {
+export interface ConsentCredential {
   subject: string; email: string; accessToken: string; refreshToken: string; expiresAt: number; scopes: Set<string>;
 }
 
