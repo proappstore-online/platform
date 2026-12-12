@@ -337,3 +337,24 @@ describe('POST /v1/internal/logs/prune — scheduled-action runs (#27)', () => {
     expect(body.ledgerRowsDeleted).not.toHaveProperty('scheduled_action_runs');
   });
 });
+
+// #730: these two delete from tables holding live connections, so the exact conditions are pinned.
+describe('POST /v1/internal/logs/prune — Google connector rows (#730)', () => {
+  const NOW = 1_800_000_000_000;
+  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(NOW); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('deletes only revoked grants, and only requests expired for over a day (ms)', async () => {
+    const db = pruneDb();
+    db.prepare.mockImplementation(() => mockStmt()); // one statement per call, so each bind is its own
+    expect((await prune('internal-tok', db)).status).toBe(200);
+    for (const [table, where, binds] of [
+      ['google_calendar_grants', 'revoked_at IS NOT NULL', []],
+      ['google_calendar_oauth_states', 'expires_at < ?', [NOW - 86_400_000]],
+    ] as const) {
+      const calls = db.prepare.mock.calls.map((c, i) => ({ sql: String(c[0]), i })).filter((c) => c.sql.startsWith(`DELETE FROM ${table} `));
+      expect(calls.map((c) => c.sql)).toEqual([`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ?)`]);
+      expect(db.prepare.mock.results[calls[0]!.i]!.value.bind.mock.calls[0]).toEqual([...binds, PRUNE_BATCH_LIMIT]);
+    }
+  });
+});

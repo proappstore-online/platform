@@ -75,6 +75,9 @@ export const WEBHOOK_DELIVERY_RETENTION_DAYS = 7;
 export const SCHEDULED_RUN_RETENTION_DAYS = 30;
 /** #256: inbound-hook delivery rows (the de-dupe record). */
 const HOOK_DELIVERY_RETENTION_DAYS = 14;
+/** #730: expired Google connection requests. The consent error page reads expired
+ *  rows for its "Return to your app" link, so they outlive their 10-minute expiry. */
+const GOOGLE_OAUTH_STATE_RETENTION_DAYS = 1;
 const RETENTION_PRUNES = [
   {
     // #391: incident counters keep the app-log retention; the evaluator reads
@@ -131,6 +134,20 @@ const RETENTION_PRUNES = [
     table: 'app_worker_deploys',
     where: `created_at < ? AND id != (SELECT d.id FROM app_worker_deploys d WHERE d.app_id = app_worker_deploys.app_id ORDER BY d.created_at DESC, d.id DESC LIMIT 1)`,
     binds: (nowMs: number) => [cutoffMs(nowMs, SCHEDULED_RUN_RETENTION_DAYS)],
+  },
+  {
+    // #730: a revoked grant still holds a calendar id (often an email address)
+    // and name, and nothing reads it. An active grant has no revoked_at.
+    key: 'google_calendar_grants',
+    table: 'google_calendar_grants',
+    where: 'revoked_at IS NOT NULL',
+    binds: () => [],
+  },
+  {
+    key: 'google_calendar_oauth_states',
+    table: 'google_calendar_oauth_states',
+    where: 'expires_at < ?',
+    binds: (nowMs: number) => [cutoffMs(nowMs, GOOGLE_OAUTH_STATE_RETENTION_DAYS)],
   },
 ] as const;
 

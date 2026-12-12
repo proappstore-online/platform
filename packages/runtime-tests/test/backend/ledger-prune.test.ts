@@ -1,6 +1,8 @@
 import { SELF, env } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { BASE, mockNetwork } from './helpers';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Env } from '../../../backend/src/types';
+import { activeGrant } from '../../../backend/src/lib/google-calendar-data';
+import { BASE, mockNetwork, seedApp, seedUser } from './helpers';
 
 // #223: the daily prune deletes expired rate-limit ledger rows on real D1 and
 // keeps every row a rate-limit check still reads. Units differ per table.
@@ -50,7 +52,7 @@ describe('rate-limit ledger retention against real D1', () => {
       maps_usage: 0, sms_usage: 0, notification_log: 0, webhook_deliveries: 0, webhook_deliveries_orphaned: 0,
       app_proxy_usage: 0, app_proxy_usage_user: 0, ai_daily_budget: 0, license_validate_attempts: 0, provision_attempts: 0,
       scheduled_action_runs: 0, app_hook_deliveries: 0, app_worker_usage: 0, app_worker_invocations: 0,
-      app_worker_deploys: 0, app_metric_buckets: 0,
+      app_worker_deploys: 0, app_metric_buckets: 0, google_calendar_grants: 0, google_calendar_oauth_states: 0,
     });
     expect(await count('maps_usage')).toBe(1);
   });
@@ -258,5 +260,66 @@ describe('scheduled-action run retention against real D1', () => {
     // Idempotent.
     const again = await (await prune()).json() as { ledgerRowsDeleted: Record<string, number> };
     expect(again.ledgerRowsDeleted).toMatchObject({ scheduled_action_runs: 0 });
+  });
+});
+
+// #730: revoked calendar grants go at the next prune and connection requests a day
+// after they expire. Deleting an active grant would disconnect an app.
+describe('Google connector retention against real D1', () => {
+  const USER = 'gh:730';
+  const HOUR = 3_600_000;
+  const ACTIVE = '00000000-0000-4000-8000-000000000001';
+  const clear = async () => {
+    for (const t of ['google_calendar_grants', 'google_calendar_oauth_states', 'google_calendar_app_authorizations', 'google_calendar_accounts', 'app_connectors']) await env.DB.prepare(`DELETE FROM ${t}`).run();
+  };
+  const addGrant = (id: string, createdAt: number, revokedAt: number | null) => env.DB.prepare(
+    "INSERT INTO google_calendar_grants (id, app_id, user_id, account_version, calendar_id, calendar_name, created_at, revoked_at) VALUES (?, 'prune-cal', ?, 1, 'team@example.test', 'Team', ?, ?)",
+  ).bind(id, USER, createdAt, revokedAt).run();
+  const addRequest = (id: string, expiresAt: number, consumedAt: number | null = null) => env.DB.prepare(
+    "INSERT INTO google_calendar_oauth_states (state_hash, app_id, user_id, account_version, callback_url, return_to, expires_at, consumed_at) VALUES (?, 'prune-cal', ?, 1, 'https://prune-cal.proappstore.online/cb', 'https://prune-cal.proappstore.online/', ?, ?)",
+  ).bind(id, USER, expiresAt, consumedAt).run();
+  const grants = async () => (await env.DB.prepare('SELECT id FROM google_calendar_grants ORDER BY id').all<{ id: string }>()).results.map((r) => r.id);
+  const requests = async () => (await env.DB.prepare('SELECT state_hash FROM google_calendar_oauth_states ORDER BY state_hash').all<{ state_hash: string }>()).results.map((r) => r.state_hash);
+
+  beforeEach(async () => {
+    await clear();
+    await seedUser(USER);
+    await seedApp('prune-cal', USER);
+    await env.DB.prepare("INSERT INTO google_calendar_accounts (user_id, version, status, google_subject, email, updated_at) VALUES (?, 1, 'connected', '730', 'person@example.test', 1)").bind(USER).run();
+    await env.DB.prepare("INSERT INTO app_connectors (app_id, name, kind, modes, events, capabilities_json, created_at) VALUES ('prune-cal', 'calendar', 'google_calendar', '[\"oauth\"]', '[]', '[\"calendar.read\"]', 1)").run();
+    await env.DB.prepare("INSERT INTO google_calendar_app_authorizations (app_id, user_id, account_version) VALUES ('prune-cal', ?, 1)").bind(USER).run();
+  });
+  afterEach(clear);
+
+  it('deletes revoked grants and keeps an active one usable, however old', async () => {
+    const now = Date.now();
+    await addGrant(ACTIVE, now - 400 * 24 * HOUR, null);
+    await addGrant('revoked-now', now - 2 * HOUR, now);
+    await addGrant('revoked-long-ago', now - 400 * 24 * HOUR, now - 300 * 24 * HOUR);
+
+    const body = await (await prune()).json() as { ledgerRowsDeleted: Record<string, number>; ledgerErrors: Record<string, string> };
+    expect(body.ledgerErrors).toEqual({});
+    expect(body.ledgerRowsDeleted).toMatchObject({ google_calendar_grants: 2, google_calendar_oauth_states: 0 });
+    expect(await grants()).toEqual([ACTIVE]);
+    expect(await activeGrant(env as unknown as Env, 'prune-cal', ACTIVE)).toMatchObject({ id: ACTIVE, calendar_id: 'team@example.test' });
+
+    const again = await (await prune()).json() as { ledgerRowsDeleted: Record<string, number> };
+    expect(again.ledgerRowsDeleted).toMatchObject({ google_calendar_grants: 0 });
+    expect(await grants()).toEqual([ACTIVE]);
+  });
+
+  it('deletes requests expired for over a day and keeps newer and pending ones', async () => {
+    const now = Date.now();
+    await addRequest('a-pending', now + 10 * 60_000);
+    await addRequest('b-just-expired', now - 1000);
+    await addRequest('c-expired-under-a-day', now - 24 * HOUR + 60_000);
+    await addRequest('d-used-under-a-day', now - 23 * HOUR, now - 23 * HOUR - 60_000);
+    await addRequest('e-expired-over-a-day', now - 24 * HOUR - 60_000);
+    await addRequest('f-used-long-ago', now - 60 * 24 * HOUR, now - 60 * 24 * HOUR - 60_000);
+
+    const body = await (await prune()).json() as { ledgerRowsDeleted: Record<string, number>; ledgerErrors: Record<string, string> };
+    expect(body.ledgerErrors).toEqual({});
+    expect(body.ledgerRowsDeleted).toMatchObject({ google_calendar_grants: 0, google_calendar_oauth_states: 2 });
+    expect(await requests()).toEqual(['a-pending', 'b-just-expired', 'c-expired-under-a-day', 'd-used-under-a-day']);
   });
 });

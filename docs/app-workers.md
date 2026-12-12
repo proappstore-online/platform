@@ -318,8 +318,9 @@ machine or unproven credential gets `personal_sign_in_required`.
 | `POST /connections/apps/:appId/revoke` | `{ expected_authorization_version }`. Revokes that one app's authorization, grants and pending consent. Other apps and the shared account are untouched, and the app can ask to connect again. |
 | `POST /connections/disconnect` | `{ expected_version, acknowledged_apps }`. Disconnects the shared Google account for **every** app. Needs a recent sign-in, and `acknowledged_apps` must equal the number of app authorizations that will end (checked again inside the update, so an app connected after the warning fails closed). Returns `disconnected` and `provider_revoked`. |
 
-Neither route deletes records an app already saved. A hosted screen over these
-routes remains open under #537.
+Neither route deletes records an app already saved. The person uses these routes
+in the dashboard, under **Connected accounts**
+(`https://dashboard.proappstore.online`, proappstore-online/dashboard#3).
 
 Every shared-account disconnect (this route, the `disconnect_account` operation
 and the consent page) erases the platform credential first, then asks Google to
@@ -334,6 +335,39 @@ Removing PAS there ends access for every PAS account using that Google identity.
 Because Google sign-in to PAS uses the same Google client, Google may ask the
 person to approve PAS again at their next Google sign-in. Revoking a single app
 never calls Google, because other apps may use the shared grant.
+
+#### What the platform keeps, and what deletes it
+
+| Data | Deleted when |
+| --- | --- |
+| Google account ID, email, encrypted tokens, granted scopes | The person disconnects the shared account. PAS erases them first, then asks Google to revoke the grant, so they are gone even when `provider_revoked` is `false`. Removing the last app does **not** delete them: the account stays connected, with no app able to use it, until the person disconnects it, for example in the dashboard under **Connected accounts**. Removing PAS in the Google Account stops access but does not delete them either. After a disconnect, a row with the PAS user ID, status, version numbers and update time remains, with no Google data. |
+| App authorization and consent receipt; calendar grants (calendar ID and name) | The app is removed, the person deletes their account in that app, the app's declaration or publisher changes, the app is deleted, or the shared account is disconnected. Reconnecting an app replaces its receipt and deletes its old grants. A single grant ended with `revoke_grant` stops working at once and is deleted by the next daily cleanup. |
+| Connection request, used or not (PAS user ID, app ID, return path, requested capabilities, disclosure text) | The person declines it, any event in the row above except a reconnection or `revoke_grant`, or the daily cleanup once it has been expired for one day. |
+| Connector log lines | Not deleted by the connector; they expire with the platform's logs. They hold a step and an error code, with no user, token or calendar data. |
+
+Calendar events and Meet records pass through to the app and are not stored by
+the connector. D1 point-in-time recovery can hold deleted rows for up to 30 days.
+Tokens in it are still encrypted; emails, calendar IDs and calendar names are not.
+
+#### What is checked, and what the publisher attests
+
+Registration checks that the disclosure is complete, that its links are paths on
+the app's own origin, and that the capabilities are known. A changed disclosure
+ends existing consent. The platform **cannot** check that the purpose, audience
+or retention text is true, or that the links lead to a real privacy or deletion
+page: a single-page app answers 200 for any path. The publisher attests those.
+
+Before publishing a disclosure, the publisher:
+
+1. lists every table, file and log where the app keeps data from Google,
+   including account emails, calendar IDs and names, attendee addresses and event
+   or Meet links;
+2. states for each what deletes it. "Until the organization deletes it" is
+   acceptable; the platform sets no period;
+3. links `privacy_path` and `deletion_path` to pages that say this and say how to
+   delete the data;
+4. has a test with synthetic data that runs the deletion and finds no remaining
+   rows.
 
 The public callback only forwards code/state to the pinned app origin; the app
 posts them to its authenticated worker for `complete`. Remove the code from SPA
