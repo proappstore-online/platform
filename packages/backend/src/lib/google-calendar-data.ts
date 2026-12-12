@@ -17,7 +17,7 @@ const calendarGet = (token: string, path: string, params: Record<string, string>
 export async function listAccountCalendars(env: Env, appId: string, userId: string, page: unknown, authorization: AppGoogleAuthorization) {
   const token = await accountToken(env, userId, authorization.account_version);
   await assertAppAuthorization(env, appId, userId, authorization);
-  const data = await calendarGet(token, 'users/me/calendarList', { maxResults: '100', fields: 'items(id,summary,primary,accessRole),nextPageToken', pageToken: pageToken(page) });
+  const data = await calendarGet(token, 'users/me/calendarList', { maxResults: '100', showHidden: 'true', fields: 'items(id,summary,primary,accessRole),nextPageToken', pageToken: pageToken(page) });
   await assertAppAuthorization(env, appId, userId, authorization);
   const writable = JSON.parse(authorization.capabilities_json).includes('calendar.write');
   return { calendars: (data.items ?? []).filter((c: any) => (writable ? ['writer', 'owner'] : ['reader', 'writer', 'owner']).includes(c.accessRole)).map((c: any) => ({ id: c.id, name: c.summary ?? c.id, primary: !!c.primary, ...(writable ? { writable: true } : {}) })), next_page_token: data.nextPageToken ?? null };

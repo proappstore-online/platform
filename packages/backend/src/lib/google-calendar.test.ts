@@ -1010,4 +1010,32 @@ describe('explicit app-owned Calendar event writes (#724)', () => {
     expect(await call({operation:'grant',calendar_id:'read@example.test'})).toMatchObject({error:'google_forbidden'});
     expect(c.writes()).toBe(0);
   });
+  it('includes hidden shared writable calendars across picker pages without admitting read-only access (#726)', async () => {
+    const c = await setup();
+    const pages: URL[] = [];
+    fetcher.mockImplementation(async (raw, init = {}) => {
+      const url = new URL(raw);
+      if (!url.pathname.endsWith('/calendarList')) return provider(raw, init);
+      pages.push(url);
+      const hidden = url.searchParams.get('showHidden') === 'true';
+      if (!url.searchParams.get('pageToken')) return Response.json({
+        items: [{ id: 'team@example.test', accessRole: 'writer' }, ...(hidden ? [{ id: 'hidden-read@example.test', accessRole: 'reader' }] : [])],
+        nextPageToken: 'shared-page',
+      });
+      return Response.json({ items: hidden ? [
+        { id: 'betabuilders@example.test', summary: 'BetaBuilders', accessRole: 'owner', hidden: true },
+        { id: 'shared-writer@example.test', summary: 'Shared interviews', accessRole: 'writer', hidden: true },
+        { id: 'busy-only@example.test', accessRole: 'freeBusyReader', hidden: true },
+      ] : [] });
+    });
+    const first = await call({ operation: 'calendars' });
+    expect(first).toMatchObject({ calendars: [{ id: 'team@example.test', writable: true }], next_page_token: 'shared-page' });
+    expect(await call({ operation: 'calendars', page_token: first.next_page_token })).toMatchObject({ calendars: [
+      { id: 'betabuilders@example.test', name: 'BetaBuilders', writable: true },
+      { id: 'shared-writer@example.test', name: 'Shared interviews', writable: true },
+    ] });
+    expect(pages.map(url => url.searchParams.get('showHidden'))).toEqual(['true', 'true']);
+    expect(pages.map(url => url.searchParams.get('pageToken'))).toEqual(['', 'shared-page']);
+    expect(c.writes()).toBe(0);
+  });
 });
