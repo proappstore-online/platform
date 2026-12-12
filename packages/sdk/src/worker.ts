@@ -71,6 +71,8 @@ export type GoogleCalendarRequest = {
   /** Event writes use a stable hexadecimal id and only modify this app's own events. */
   operation_id?: string;
   expected_etag?: string;
+  /** Last successful app-controlled payload, used to reconcile provider-managed ETag changes. */
+  expected_event?: Record<string, unknown>;
   summary?: string;
   time_zone?: string;
   location?: string;

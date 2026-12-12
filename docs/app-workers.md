@@ -951,6 +951,17 @@ receives `If-Match`. Concurrent edits or changed operation payloads fail rather
 than silently overwriting. On a timeout or duplicate-create response PAS reads
 the same event ID and accepts only the matching result.
 
+Google can advance an event's ETag while finishing Meet details or recording a
+guest response. An app may also send `expected_event`, the complete desired
+payload from its last successful write (the same fields accepted by
+`event_upsert`). PAS reconciles a stale ETag only when that payload's fingerprint
+matches its private provider marker and the current booking's controlled fields
+still match. Changes to the title, time, location, guest addresses or privacy
+settings remain conflicts. Guest responses are preserved and `If-Match` still
+uses the freshly observed ETag, protecting against another edit during the write.
+The app must load this prior payload from its own durable successful receipt;
+passing the newly requested payload cannot establish the previous state.
+
 `event_cancel` accepts the same grant/event/operation identifiers, explicit
 `send_updates`, and `expected_etag`; it cancels that app-owned event. A repeat
 cancellation does not send again. `event_status` reads an app-owned event under

@@ -1073,6 +1073,46 @@ describe('explicit app-owned Calendar event writes (#724)', () => {
     expect(await call({operation:'event_status',grant_id:c.grant_id,event_id:eventId})).toMatchObject({status:'cancelled'});
     expect(await call(change)).toMatchObject({error:'event_cancelled'});
   });
+  it('reconciles Meet completion and omitted false defaults using the last successful content, preserving RSVPs (#732)', async () => {
+    const c = await setup(), input = request(c.grant_id);
+    await call(input);
+    const completed = structuredClone(c.get()!);
+    completed.etag = '"meet-finished"';
+    completed.conferenceData.createRequest.status = { statusCode: 'success' };
+    completed.attendees[0].responseStatus = 'accepted';
+    delete completed.guestsCanModify; // Google omits this documented false default.
+    c.set(completed);
+    expect(await call({ ...input, operation_id: 'no-op-readback' })).toMatchObject({ status: 'confirmed', etag: '"meet-finished"' });
+    expect(c.writes()).toBe(1);
+    const change = request(c.grant_id, { operation_id: 'schedule-after-meet', starts_at: now + 2 * 86_400_000, ends_at: now + 2 * 86_400_000 + 1_800_000, expected_etag: '"1"', expected_event: input });
+    expect(await call(change)).toMatchObject({ status: 'confirmed', etag: '"2"' });
+    expect(c.get()!.attendees[0].responseStatus).toBe('accepted');
+    const rsvp = structuredClone(c.get()!); rsvp.etag = '"rsvp-update"'; rsvp.attendees[1].responseStatus = 'declined'; c.set(rsvp);
+    expect(await call({ operation: 'event_cancel', grant_id: c.grant_id, event_id: eventId, operation_id: 'cancel-after-rsvp', send_updates: 'all', expected_etag: '"2"', expected_event: change })).toMatchObject({ status: 'cancelled' });
+    expect(c.writes()).toBe(3);
+  });
+  it('a stale version can never reconcile a changed booking or privacy setting (#732)', async () => {
+    const c = await setup(), input = request(c.grant_id); await call(input);
+    const original = structuredClone(c.get()!);
+    const changes = [
+      { summary: 'Human changed title' }, { location: 'Human changed place' },
+      { start: { dateTime: new Date(now + 3 * 86_400_000).toISOString(), timeZone: 'Australia/Melbourne' } },
+      { attendees: [{ email: 'different@example.test' }] }, { visibility: 'public' },
+      { guestsCanSeeOtherGuests: true }, { guestsCanSeeOtherGuests: undefined },
+      { guestsCanInviteOthers: true }, { guestsCanInviteOthers: undefined }, { guestsCanModify: true }, { guestsCanModify: null },
+    ];
+    const change = request(c.grant_id, { operation_id: 'changed-booking', starts_at: now + 2 * 86_400_000, ends_at: now + 2 * 86_400_000 + 1_800_000, expected_etag: '"1"', expected_event: input });
+    for (const external of changes) {
+      c.set({ ...structuredClone(original), ...external, etag: '"outside-change"' });
+      expect(await call(change)).toMatchObject({ error: 'event_changed' });
+      expect(await call({ operation: 'event_cancel', grant_id: c.grant_id, event_id: eventId, operation_id: 'cancel-conflict', send_updates: 'all', expected_etag: '"1"', expected_event: input })).toMatchObject({ error: 'event_changed' });
+    }
+    c.set({ ...original, etag: '"provider-only"' });
+    for (const expected_event of [undefined, [], {}, { ...input, location: 'Forged baseline' }]) expect(await call({ ...change, expected_event })).toMatchObject({ error: 'event_changed' });
+    c.set(original);
+    expect(await call({ ...change, expected_event: { ...input, location: 'Forged baseline' } })).toMatchObject({ error: 'event_changed' });
+    expect(c.writes()).toBe(1);
+  });
   it('reconciles an accepted create after a lost response without a second send', async () => {
     const c=await setup();c.drop();const input=request(c.grant_id);
     expect(await call(input)).toMatchObject({event_id:eventId,status:'confirmed'});

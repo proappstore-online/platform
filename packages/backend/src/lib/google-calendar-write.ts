@@ -36,7 +36,19 @@ const matches = (event: Record<string, any>, d: ReturnType<typeof desired>, fing
   && event.summary === d.summary && (event.location ?? '') === d.location
   && Date.parse(event.start?.dateTime) === d.starts && Date.parse(event.end?.dateTime) === d.ends
   && JSON.stringify((event.attendees ?? []).map((a: any) => String(a.email).toLowerCase()).sort()) === JSON.stringify(d.attendees)
-  && event.visibility === 'private' && event.guestsCanSeeOtherGuests === false && event.guestsCanInviteOthers === false && event.guestsCanModify === false;
+  && event.visibility === 'private' && event.guestsCanSeeOtherGuests === false && event.guestsCanInviteOthers === false
+  // Google can omit its false default. The other guest flags default true and
+  // must therefore remain explicitly false before an event is considered equal.
+  && (event.guestsCanModify === undefined || event.guestsCanModify === false);
+
+/** A prior app payload proves unchanged content without trusting a fresh ETag alone. */
+async function unchangedSinceExpected(event: Record<string, any>, input: Record<string, unknown>): Promise<boolean> {
+  if (!input.expected_event || typeof input.expected_event !== 'object' || Array.isArray(input.expected_event)) return false;
+  try {
+    const previous = desired(input.expected_event as Record<string, unknown>);
+    return matches(event, previous, await hashState(JSON.stringify(previous)));
+  } catch { return false; }
+}
 
 /** Only app-owned events on a current explicitly writable calendar grant can be changed. */
 export async function writeCalendarEvent(env: Env, appId: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -71,7 +83,12 @@ export async function writeCalendarEvent(env: Env, appId: string, input: Record<
   const fingerprint = d ? await hashState(JSON.stringify(d)) : '';
   if (current && d && current.extendedProperties?.private?.pas_operation === operationId && current.extendedProperties?.private?.pas_payload !== fingerprint) fail('operation_conflict', 409);
   if (current && d && matches(current, d, fingerprint)) return finish(current);
-  if (current && (typeof input.expected_etag !== 'string' || !input.expected_etag || input.expected_etag !== current.etag)) fail('event_changed', 409);
+  if (current && (typeof input.expected_etag !== 'string' || !input.expected_etag)) fail('event_changed', 409);
+  // Meet completion and guest RSVPs can advance Google's version after a write.
+  // Rebase only when its app-owned fingerprint and every controlled field still
+  // match the last successful payload supplied by the app. PATCH keeps If-Match
+  // on this observed version, so an edit after this read still cannot be lost.
+  if (current && (input.expected_event !== undefined || input.expected_etag !== current.etag) && !await unchangedSinceExpected(current, input)) fail('event_changed', 409);
   // A permission loss on a shared calendar must be noticed before submitting any write.
   const calendar = await googleJson(`https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(grant.calendar_id)}?fields=id,accessRole`, { headers: { Authorization: `Bearer ${token}` } });
   if (calendar.id !== grant.calendar_id || !['writer', 'owner'].includes(calendar.accessRole)) fail('calendar_not_writable', 403);
