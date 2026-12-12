@@ -33,6 +33,35 @@ export async function revokeErasedGrant(env: Env, erased: Account): Promise<bool
   } catch { return false; }
 }
 
+const connectedGoogleAccounts = async (env: Env, userId: string) => [
+  ...(await env.DB.prepare("SELECT * FROM google_calendar_accounts WHERE user_id = ? AND status = 'connected'").bind(userId).all<Account>()).results,
+  ...(await env.DB.prepare("SELECT * FROM google_calendar_context_accounts WHERE user_id = ? AND status = 'connected'").bind(userId).all<Account>()).results,
+];
+/** How many Google identities a person has connected, as the shared account or in an app context. */
+export const countGoogleIdentities = async (env: Env, userId: string) => new Set((await connectedGoogleAccounts(env, userId)).map((row) => row.google_subject)).size;
+
+/**
+ * #731: end every Google grant of a person whose account is being deleted, shared and app-context
+ * alike, while the stored tokens can still be read. Writes nothing here: the caller erases the rows
+ * next, so a run that stops in between can ask Google again. Counts Google identities; `in_use` is
+ * one another PAS user is still connected with, whose access a revoke would end too. Never throws
+ * for a Google failure or an unreadable credential: both count as `failed`.
+ */
+export async function revokeAllGoogleGrants(env: Env, userId: string): Promise<{ revoked: number; in_use: number; failed: number }> {
+  const rows = await connectedGoogleAccounts(env, userId);
+  const result = { revoked: 0, in_use: 0, failed: 0 };
+  for (const subject of new Set(rows.map((row) => row.google_subject))) {
+    const inUse = await env.DB.prepare(`SELECT 1 AS used FROM google_calendar_accounts WHERE google_subject = ?1 AND status = 'connected' AND user_id <> ?2
+      UNION ALL SELECT 1 AS used FROM google_calendar_context_accounts WHERE google_subject = ?1 AND status = 'connected' AND user_id <> ?2`).bind(subject, userId).first();
+    if (inUse) { result.in_use += 1; continue; }
+    // Every token, not only the first: Google calls a stale one invalid while a newer one still works.
+    const ended = await Promise.all(rows.filter((row) => row.google_subject === subject)
+      .map(async (row) => { try { return await revokeGoogleToken((await openCredential(env, row)).refreshToken); } catch { return false; } }));
+    result[ended.every(Boolean) ? 'revoked' : 'failed'] += 1;
+  }
+  return result;
+}
+
 /** Credentials remain platform-held. A refresh may never overwrite a newer consent. */
 export async function accountToken(env: Env, userId: string, expectedVersion?: number, attempt = 0, context?: GoogleContext): Promise<string> {
   requireGoogleConfiguration(env);

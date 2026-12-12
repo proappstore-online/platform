@@ -18,7 +18,7 @@ const APP_ID_RE = /^[a-z][a-z0-9-]{0,57}$/;
 const GRANT_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const DEFAULT_MCP_ORIGIN = 'https://mcp.proappstore.online';
 
-async function mcp(env: Env, path: string, method: 'GET' | 'DELETE'): Promise<Response> {
+export async function mcp(env: Env, path: string, method: 'GET' | 'DELETE'): Promise<Response> {
   if (!env.MCP || !env.INTERNAL_TOKEN) throw new HttpError('MCP service is not configured', 503);
   try {
     return await env.MCP.fetch(`https://mcp${path}`, { method, headers: { 'X-Internal-Token': env.INTERNAL_TOKEN } });

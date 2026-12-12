@@ -37,12 +37,16 @@ async function authorize(c: Context<{ Bindings: Env }>, minRole: TeamRole): Prom
   return { appId, userId, actor: user };
 }
 
-async function purgePrefix(bucket: R2Bucket, prefix: string): Promise<number> {
+/** Every R2 prefix that holds one user's own files in one app. */
+export const userFilePrefixes = (appId: string, userId: string) => [`${appId}/${userId}/`, `${appId}/_public/u/${userId}/`, `${appId}/_review/u/${userId}/`];
+
+/** Delete everything under a prefix, or only count it. */
+export async function purgePrefix(bucket: R2Bucket, prefix: string, countOnly = false): Promise<number> {
   let deleted = 0;
   let cursor: string | undefined;
   do {
     const listed = await bucket.list({ prefix, ...(cursor && { cursor }) });
-    if (listed.objects.length) await bucket.delete(listed.objects.map((o) => o.key));
+    if (listed.objects.length && !countOnly) await bucket.delete(listed.objects.map((o) => o.key));
     deleted += listed.objects.length;
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor);
@@ -54,7 +58,7 @@ deleteAppAccountRoutes.delete('/apps/:appId/users/:userId/account', wrap(async (
   const { appId, userId, actor } = await authorize(c, 'admin');
 
   let files = 0;
-  for (const prefix of [`${appId}/${userId}/`, `${appId}/_public/u/${userId}/`, `${appId}/_review/u/${userId}/`]) {
+  for (const prefix of userFilePrefixes(appId, userId)) {
     files += await purgePrefix(c.env.STORAGE, prefix);
   }
 

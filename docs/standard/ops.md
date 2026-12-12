@@ -4,7 +4,7 @@ description: "Application Standard requirements for tests, keyless deployments, 
 
 # Testing, deployment, and operations
 
-**Standard version 1.14** · Chapter `OPS` · Part of the [Application Standard](./index.md)
+**Standard version 1.15** · Chapter `OPS` · Part of the [Application Standard](./index.md)
 
 **Scope.** Testing, CI and OIDC deployment, rollback, logging and monitoring, privacy, dependency policy.
 
@@ -47,7 +47,7 @@ clause below states its verification class for that reason.
 | Monitoring | signals and thresholds in the runbook; automated alerts (#107) evaluated on every five-minute cron tick, shown in the console and sent to an `app.alert` webhook if the owner registers one | reading or receiving the alerts, and the weekly review ([012](#pas-ops-012)) |
 | Quotas | per-app and per-user limits on logs, proxy, sign-in, KV, rooms, uploads, actions | graceful 429/202 handling ([013](#pas-ops-013)) |
 | Backups | R2 daily backups; D1 restore by platform support only; **no app-facing restore** | export/import actions, soft deletes, a written recovery path ([014](#pas-ops-014)) |
-| Privacy | minimal first-party telemetry; cookieless analytics; log pruning; **no server-side account deletion** | minimisation, retention table, deletion action, disclosure ([016](#pas-ops-016)–[018](#pas-ops-018)) |
+| Privacy | minimal first-party telemetry; cookieless analytics; log pruning; whole-account deletion by support, which cannot reach app D1 | minimisation, retention table, deletion action, disclosure ([016](#pas-ops-016)–[018](#pas-ops-018)) |
 
 ## Capability pages this chapter builds on
 
@@ -610,7 +610,7 @@ users_mirror(user_id, email, full_name, ip_last_seen, device_id, ua)   — nothi
 
 **Applicability.** All apps that store user data.
 
-**Rationale.** A privacy promise the code cannot keep is a finding. Today no server-side account deletion exists on the platform; the honest statement is what the app can do, what the platform prunes, and what needs support.
+**Rationale.** A privacy promise the code cannot keep is a finding. An app can erase its own data, and the platform erases its records of one person in one app through `DELETE /v1/apps/:appId/users/:userId/account`. Only platform support can delete the whole account, on the person's request ([account deletion](../account-deletion.md)), and that cannot reach the app's own D1 database: each app must be able to erase its rows.
 
 **Recommended implementation.** `delete_my_data` batch: `DELETE … WHERE user_id = :__user_id` per table + storage cleanup via `app.storage.delete`; a README retention table; a support pointer for identity.
 

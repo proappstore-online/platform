@@ -2,7 +2,7 @@
   "$schema": "https://docs.proappstore.online/standard/standard.schema.json",
   "standard": {
     "name": "ProAppStore Recommended Application Standard",
-    "version": "1.14",
+    "version": "1.15",
     "base_url": "https://docs.proappstore.online/standard/",
     "html": "https://docs.proappstore.online/standard/",
     "audit_instructions": "https://docs.proappstore.online/standard/audit-instructions/",
@@ -2878,7 +2878,7 @@
       "since": "1.5",
       "rule": "The README MUST state how long each class of app data is kept and how a user or tenant deletes it. The app MUST provide a deletion action (or batch) that removes the user's or tenant's rows and storage objects, gated and scoped like any write, and MUST NOT present the SDK's `deleteAccount()` as account deletion — it clears the user's KV keys and signs out; it does not delete platform identity or the app's D1 rows. Requests the app cannot fulfil (platform identity, analytics aggregates) MUST be routed to platform support and said so.\n\n*",
       "applicability": "All apps that store user data.\n\n*",
-      "rationale": "A privacy promise the code cannot keep is a finding. Today no server-side account deletion exists on the platform; the honest statement is what the app can do, what the platform prunes, and what needs support.\n\n*",
+      "rationale": "A privacy promise the code cannot keep is a finding. An app can erase its own data, and the platform erases its records of one person in one app through `DELETE /v1/apps/:appId/users/:userId/account`. Only platform support can delete the whole account, on the person's request ([account deletion](../account-deletion.md)), and that cannot reach the app's own D1 database: each app must be able to erase its rows.\n\n*",
       "recommended_implementation": "`delete_my_data` batch: `DELETE … WHERE user_id = :__user_id` per table + storage cleanup via `app.storage.delete`; a README retention table; a support pointer for identity.\n\n*",
       "conforming_example": "```text\nREADME → Data retention: tasks until you delete them or 24 months after last sign-in (sweep: reap_inactive); logs 30 d (platform);\nDelete: Settings → \"Delete my data\" runs delete_my_data (D1 rows + files). Platform account: support@proappstore.online.\n```\n\n*",
       "non_conforming_example": "```ts\n<button onClick={deleteAccount}>Delete account</button>   // only clears KV + signs out; D1 rows remain\n```\n\n*",

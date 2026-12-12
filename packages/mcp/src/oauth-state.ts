@@ -107,7 +107,7 @@ export class OAuthState extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => issueBrokerCredential(this.config(issuer), input));
   }
 
-  async grants(uid: string, appId: string | null) {
+  async grants(uid: string, appId: string | null | undefined) {
     return this.ctx.blockConcurrencyWhile(() => listGrants(this.store(), uid, appId));
   }
 

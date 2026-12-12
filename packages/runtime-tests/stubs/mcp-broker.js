@@ -7,6 +7,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/internal/broker/issue' && request.method === 'POST') return Response.json({ access_token: 'synthetic-resource-bound-token' });
     if (url.pathname.startsWith('/internal/broker/read-receipt/') && request.method === 'GET') return Response.json({ seen: true });
+    // #731: one MCP connection for a person being deleted, none for anyone else.
+    if (url.pathname === '/internal/users/gh%3A731/grants') return Response.json({ grants: [{ id: 'family-synthetic' }] });
+    if (url.pathname === '/internal/users/gh%3A731/grants/family-synthetic' && request.method === 'DELETE') return Response.json({ revoked: true });
     // #367: a deterministic provisioning workflow. The real one is the MCP
     // package's (provisioning-workflow.ts, unit-tested there); this double lets
     // the API protocol tests drive the plan table on real D1. App ids steer it:

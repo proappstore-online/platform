@@ -443,6 +443,8 @@ describe('per-app scoped OAuth tokens (#457)', () => {
     const listed = await internal('/internal/users/gh%3A1/apps/crm/grants', 'GET');
     expect(await listed.json()).toEqual({ grants: [{ id: 'family-aaaaaaaa', client_name: 'Claude', scope: 'app', app_id: 'crm', created_at: 1, last_used_at: 2 }] });
     expect((await internal('/internal/users/gh%3A1/apps/crm/grants', 'GET', 'wrong')).status).toBe(404);
+    expect(await (await internal('/internal/users/gh%3A1/grants', 'GET')).json()).toMatchObject({ grants: [{ id: 'family-aaaaaaaa', app_id: 'crm' }] }); // #731
+    expect((await internal('/internal/users/gh%3A1/grants', 'GET', 'wrong')).status).toBe(404);
     expect((await internal('/internal/users/gh%3A1/grants/family-bbbbbbbb', 'DELETE')).status).toBe(404); // someone else's
     expect((await internal('/internal/users/gh%3A1/grants/family-aaaaaaaa', 'DELETE')).status).toBe(200);
 

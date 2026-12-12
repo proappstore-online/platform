@@ -8,6 +8,18 @@ Part of the [Application Standard](./index.md). One entry per version, newest
 first; the [changelog policy](./governance.md#changelog-policy) defines the
 sections.
 
+## 1.15
+
+Whole-account deletion by the platform (#731).
+
+- **Added** — none.
+- **Changed** — none.
+- **Withdrawn** — none.
+- **Editorial** — PAS-OPS-017's rationale no longer says the platform cannot
+  delete an account: support runs a whole-account deletion on request. It
+  cannot reach an app's own D1 database, so the app's deletion duty is
+  unchanged.
+
 ## 1.14
 
 A declared table rebuild in `migrations.json` (#701).

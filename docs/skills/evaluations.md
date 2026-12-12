@@ -9,7 +9,7 @@ description: "Review generated evaluation results for ProAppStore Agent Skills, 
 > script and commit. `node scripts/build-skills-manifest.mjs --check` is the
 > release gate: it fails CI on any drift or bundle violation.
 
-Standard version: **1.14** · MCP endpoint: `https://mcp.proappstore.online/mcp` · Manifest: [`skills/index.json`](https://github.com/proappstore-online/platform/blob/main/skills/index.json)
+Standard version: **1.15** · MCP endpoint: `https://mcp.proappstore.online/mcp` · Manifest: [`skills/index.json`](https://github.com/proappstore-online/platform/blob/main/skills/index.json)
 
 ## What is evaluated
 
@@ -32,13 +32,13 @@ Every skill is checked, deterministically and on every push, for the ten propert
 
 | Skill | Version | Mutating | Cases (by class) | Trigger prompts (+ / − / sibling) | SKILL.md | References | Bundle | Verified content digest |
 |---|---|---|---|---|---|---|---|---|
-| [`audit-proappstore-app`](https://github.com/proappstore-online/platform/blob/main/skills/audit-proappstore-app/SKILL.md) | 1.0 | no | 11 (scenario 6, blocker 5) | 5 / 5 / 3 | 9.0 KB of 12.0 KB | 17.1 KB of 32.0 KB | 44.2 KB of 64.0 KB | `49eaba579be2` |
-| [`choose-proappstore-architecture`](https://github.com/proappstore-online/platform/blob/main/skills/choose-proappstore-architecture/SKILL.md) | 1.0 | no | 8 (scenario 5, blocker 3) | 7 / 5 / 3 | 10.0 KB of 12.0 KB | 26.6 KB of 32.0 KB | 45.6 KB of 48.0 KB | `de0f185c0093` |
-| [`create-proappstore-app`](https://github.com/proappstore-online/platform/blob/main/skills/create-proappstore-app/SKILL.md) | 1.0 | yes (dry-run → confirm) | 12 (happy 3, template 2, confirm 1, rerun 1, blocker 5) | 5 / 5 / 3 | 10.8 KB of 12.0 KB | 9.2 KB of 16.0 KB | 31.0 KB of 36.0 KB | `c2997136d0dd` |
-| [`proappstore-auth-sessions-roles`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-auth-sessions-roles/SKILL.md) | 1.0 | no | 13 (scenario 9, blocker 4) | 6 / 5 / 3 | 9.6 KB of 12.0 KB | 30.3 KB of 40.0 KB | 50.0 KB of 60.0 KB | `1f6a919b3852` |
-| [`proappstore-data-migrations-actions`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-data-migrations-actions/SKILL.md) | 1.0 | no | 15 (scenario 10, blocker 5) | 6 / 5 / 3 | 10.4 KB of 12.0 KB | 42.4 KB of 48.0 KB | 63.8 KB of 68.0 KB | `b7504e12ba3d` |
-| [`proappstore-publish-deploy`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-publish-deploy/SKILL.md) | 1.0 | no | 11 (scenario 6, blocker 5) | 6 / 5 / 3 | 11.7 KB of 12.0 KB | 28.0 KB of 40.0 KB | 48.4 KB of 60.0 KB | `212d8278a1ae` |
-| [`proappstore-upgrade-app`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-upgrade-app/SKILL.md) | 1.1 | no | 14 (scenario 8, blocker 6) | 6 / 5 / 3 | 10.5 KB of 12.0 KB | 34.6 KB of 48.0 KB | 55.5 KB of 68.0 KB | `21cbdff75aef` |
+| [`audit-proappstore-app`](https://github.com/proappstore-online/platform/blob/main/skills/audit-proappstore-app/SKILL.md) | 1.0 | no | 11 (scenario 6, blocker 5) | 5 / 5 / 3 | 9.0 KB of 12.0 KB | 17.1 KB of 32.0 KB | 44.2 KB of 64.0 KB | `b36ad460d2d8` |
+| [`choose-proappstore-architecture`](https://github.com/proappstore-online/platform/blob/main/skills/choose-proappstore-architecture/SKILL.md) | 1.0 | no | 8 (scenario 5, blocker 3) | 7 / 5 / 3 | 10.0 KB of 12.0 KB | 26.6 KB of 32.0 KB | 45.6 KB of 48.0 KB | `c80be9615163` |
+| [`create-proappstore-app`](https://github.com/proappstore-online/platform/blob/main/skills/create-proappstore-app/SKILL.md) | 1.0 | yes (dry-run → confirm) | 12 (happy 3, template 2, confirm 1, rerun 1, blocker 5) | 5 / 5 / 3 | 10.8 KB of 12.0 KB | 9.2 KB of 16.0 KB | 31.0 KB of 36.0 KB | `dcd94ef90b88` |
+| [`proappstore-auth-sessions-roles`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-auth-sessions-roles/SKILL.md) | 1.0 | no | 13 (scenario 9, blocker 4) | 6 / 5 / 3 | 9.6 KB of 12.0 KB | 30.3 KB of 40.0 KB | 50.0 KB of 60.0 KB | `6b999fddd77b` |
+| [`proappstore-data-migrations-actions`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-data-migrations-actions/SKILL.md) | 1.0 | no | 15 (scenario 10, blocker 5) | 6 / 5 / 3 | 10.4 KB of 12.0 KB | 42.4 KB of 48.0 KB | 63.8 KB of 68.0 KB | `6c654df1ba7a` |
+| [`proappstore-publish-deploy`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-publish-deploy/SKILL.md) | 1.0 | no | 11 (scenario 6, blocker 5) | 6 / 5 / 3 | 11.7 KB of 12.0 KB | 28.0 KB of 40.0 KB | 48.4 KB of 60.0 KB | `1eab96d0f004` |
+| [`proappstore-upgrade-app`](https://github.com/proappstore-online/platform/blob/main/skills/proappstore-upgrade-app/SKILL.md) | 1.1 | no | 14 (scenario 8, blocker 6) | 6 / 5 / 3 | 10.5 KB of 12.0 KB | 34.6 KB of 48.0 KB | 55.5 KB of 68.0 KB | `c3a09c9d2768` |
 
 Property coverage per skill (the test that holds each property):
 

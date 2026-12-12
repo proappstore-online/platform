@@ -1,6 +1,6 @@
 # ProAppStore Recommended Application Standard — full text
 
-Version 1.14. Canonical HTML: https://docs.proappstore.online/standard/ · Data: https://docs.proappstore.online/standard/standard.json · Audit instructions: https://docs.proappstore.online/standard/audit-instructions/
+Version 1.15. Canonical HTML: https://docs.proappstore.online/standard/ · Data: https://docs.proappstore.online/standard/standard.json · Audit instructions: https://docs.proappstore.online/standard/audit-instructions/
 Clause URLs are stable: https://docs.proappstore.online/standard/<chapter page>/#<clause id in lower case>. Findings must cite them.
 
 ## Chapter STACK — Stack and platform services
@@ -5221,7 +5221,7 @@ Applicability: All apps that store user data.
 
 *
 
-Rationale: A privacy promise the code cannot keep is a finding. Today no server-side account deletion exists on the platform; the honest statement is what the app can do, what the platform prunes, and what needs support.
+Rationale: A privacy promise the code cannot keep is a finding. An app can erase its own data, and the platform erases its records of one person in one app through `DELETE /v1/apps/:appId/users/:userId/account`. Only platform support can delete the whole account, on the person's request ([account deletion](../account-deletion.md)), and that cannot reach the app's own D1 database: each app must be able to erase its rows.
 
 *
 

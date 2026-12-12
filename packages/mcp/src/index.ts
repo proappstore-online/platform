@@ -321,9 +321,10 @@ export default {
     }
 
     // #457: an account's OAuth grants for one app endpoint, listed and revoked by
-    // the API worker for the Creator Console. Same service-binding gate as the
+    // the API worker for the Creator Console (#731: without an app, every grant the
+    // account has, for an account deletion). Same service-binding gate as the
     // broker routes; the API worker supplies the uid from the caller's session.
-    const grantsList = url.pathname.match(/^\/internal\/users\/([^/]+)\/apps\/([a-z][a-z0-9-]{0,57})\/grants$/);
+    const grantsList = url.pathname.match(/^\/internal\/users\/([^/]+)(?:\/apps\/([a-z][a-z0-9-]{0,57}))?\/grants$/);
     const grantsOne = url.pathname.match(/^\/internal\/users\/([^/]+)\/grants\/([A-Za-z0-9-]{8,64})$/);
     if ((grantsList && request.method === "GET") || (grantsOne && request.method === "DELETE")) {
       if (!env.INTERNAL_TOKEN || request.headers.get("X-Internal-Token") !== env.INTERNAL_TOKEN || !authority) {
@@ -332,7 +333,7 @@ export default {
       const headers = { "Cache-Control": "no-store" };
       let uid: string;
       try { uid = decodeURIComponent((grantsList ?? grantsOne)![1]!); } catch { return new Response("not found", { status: 404 }); }
-      if (grantsList) return Response.json({ grants: await authority.grants(uid, grantsList[2]!) }, { headers });
+      if (grantsList) return Response.json({ grants: await authority.grants(uid, grantsList[2]) }, { headers });
       const revoked = await authority.revoke(uid, grantsOne![2]!);
       return revoked ? Response.json({ revoked: true }, { headers }) : new Response("not found", { status: 404, headers });
     }

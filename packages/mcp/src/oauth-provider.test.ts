@@ -884,7 +884,9 @@ describe('grants (#457)', () => {
     expect(await listGrants(kv, 'gh:1', 'hiring')).toHaveLength(1);
     expect(await listGrants(kv, 'gh:2', 'hiring')).toHaveLength(1);
     expect(await listGrants(kv, 'gh:1', null)).toMatchObject([{ scope: 'shared', app_id: null }]);
+    expect((await listGrants(kv, 'gh:1', undefined)).map((g) => g.app_id).sort()).toEqual(['crm', 'hiring', null]); // every endpoint (#731)
     expect(await listGrants(kv, 'gh:3', 'hiring')).toEqual([]);
+    expect(await listGrants(kv, 'gh:3', undefined)).toEqual([]);
   });
 
   it('keeps scope and the grant across a refresh, and renews last_used_at', async () => {

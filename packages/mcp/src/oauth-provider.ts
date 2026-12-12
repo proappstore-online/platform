@@ -1031,16 +1031,16 @@ async function touchGrant(
   await writeGrant(config, uid, appId, familyId, clientId, createdAt);
 }
 
-/** One account's grants on one endpoint (`appId` null = the shared /mcp endpoint). Never holds a credential. */
-export async function listGrants(kv: KVNamespace, uid: string, appId: string | null): Promise<McpGrant[]> {
-  const prefix = `grant:${uid}:${appId ?? "_"}:`;
+/** One account's grants on one endpoint (`appId` null = the shared /mcp endpoint, undefined = every endpoint). Never holds a credential. */
+export async function listGrants(kv: KVNamespace, uid: string, appId: string | null | undefined): Promise<McpGrant[]> {
+  const prefix = appId === undefined ? `grant:${uid}:` : `grant:${uid}:${appId ?? "_"}:`;
   const out: McpGrant[] = [];
   let cursor: string | undefined;
   do {
     const page = await kv.list({ prefix, ...(cursor ? { cursor } : {}) });
     for (const { name } of page.keys) {
-      const id = name.slice(prefix.length);
-      if (!id || id.includes(":")) continue;
+      const [endpoint, id, extra] = name.slice(`grant:${uid}:`.length).split(":");
+      if (!endpoint || !id || extra !== undefined) continue;
       const raw = await kv.get(name);
       if (!raw) continue;
       try {
@@ -1048,8 +1048,8 @@ export async function listGrants(kv: KVNamespace, uid: string, appId: string | n
         out.push({
           id,
           client_name: typeof g.client_name === "string" ? g.client_name : null,
-          scope: appId ? "app" : "shared",
-          app_id: appId,
+          scope: endpoint === "_" ? "shared" : "app",
+          app_id: endpoint === "_" ? null : endpoint,
           created_at: Number(g.created_at) || 0,
           last_used_at: Number(g.last_used_at) || 0,
         });

@@ -95,6 +95,7 @@ import { rolesRoutes } from './routes/roles.js';
 import { qaRoutes } from './routes/qa.js';
 import { kvRoutes } from './routes/kv.js';
 import { deleteAppAccountRoutes } from './routes/delete-app-account.js';
+import { deleteUserRoutes } from './routes/delete-user.js';
 import { counterRoutes } from './routes/counters.js';
 import { roomRoutes } from './routes/rooms.js';
 import { videoRoutes } from './routes/video.js';
@@ -412,6 +413,7 @@ v1.route('/', rolesRoutes);
 v1.route('/', qaRoutes);
 v1.route('/', kvRoutes);
 v1.route('/', deleteAppAccountRoutes);
+v1.route('/', deleteUserRoutes); // #731: operator-run deletion of a whole PAS account
 v1.route('/', counterRoutes);
 v1.route('/', roomRoutes);
 v1.route('/', videoRoutes);
